@@ -9,9 +9,10 @@ class Settings:
     poll_seconds: int
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, *, default_clan_tag=""):
         raw_tags = (os.environ.get("CLASSIC_CLAN_TAGS", "").strip()
-                    or os.environ.get("CLAN_TAG", ""))
+                    or os.environ.get("CLAN_TAG", "").strip()
+                    or default_clan_tag)
         tags = dict.fromkeys(
             "#" + tag.strip().lstrip("#").upper()
             for tag in raw_tags.split(",") if tag.strip()

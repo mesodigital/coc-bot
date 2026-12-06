@@ -36,21 +36,22 @@ def send_notification(kind, round_id, text, trigger_time, dry_run=False):
     return True
 
 
-def send_season_summary(season, clan_tag, text, *, dry_run=False):
+def send_season_summary(season, clan_tag, text, *, dry_run=False) -> bool:
     if dry_run:
         print("----- DRY RUN [season summary] -----")
         print(text)
         print("------------------------------------")
-        return
+        return False
 
     target = notify.default_target()
     try:
         resp = notify.send_whatsapp(text, number=target)
     except Exception as exc:  # noqa: BLE001 - retry di cycle berikut
         log.error("Gagal kirim rekap CWL %s: %s", season, exc)
-        return
+        return False
     if isinstance(resp, dict) and resp.get("status") == "ERROR":
         log.error("Evolution API melaporkan ERROR untuk rekap CWL %s.", season)
-        return
+        return False
     db.mark_season_summary_notified(season, clan_tag, target, text)
     log.info("Rekap CWL %s tercatat terkirim untuk %s.", season, clan_tag)
+    return True

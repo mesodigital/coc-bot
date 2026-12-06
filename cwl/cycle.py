@@ -55,18 +55,19 @@ def clan_standing(season, clan_tag):
     return None, None, None
 
 
-def run_cycle(client, settings, dry_run=False):
+def run_cycle(client, settings, dry_run=False) -> bool:
+    """Jalankan CWL; True jika masih perlu polling dengan interval normal."""
     clan_tag = settings.clan_tag
     lg = client.get_leaguegroup(clan_tag)
-    if lg is None:
-        log.info("Klan sedang tidak ikut CWL (leaguegroup 404).")
-        return
+    if lg is None or lg.get("state") == "notInWar":
+        log.info("Klan sedang tidak ikut CWL.")
+        return False
     season = lg.get("season", "")
     rounds = lg.get("rounds", [])
     total_rounds = len(rounds)
     if not season or not rounds:
         log.info("Leaguegroup kosong untuk musim ini.")
-        return
+        return True
     clan_info = client.get_clan(clan_tag) or {}
     league = clan_info.get("warLeague") or {}
     league_name = league.get("name", "?")
@@ -92,12 +93,16 @@ def run_cycle(client, settings, dry_run=False):
         current = (idx, tags)
         break
     if current is None:
-        log.info("Semua round musim %s selesai.", season)
-        if (settings.summary_enabled and lg.get("state") == "ended"
-                and len(completed) == total_rounds):
-            process_finished_season(
-                client, season, clan_tag, league_name, completed, dry_run=dry_run)
-        return
+        if lg.get("state") != "ended":
+            log.info("Menunggu ronde berikutnya atau akhir grup CWL %s.", season)
+            return True
+        log.info("Grup CWL %s selesai.", season)
+        if not settings.summary_enabled:
+            return False
+        if len(completed) != total_rounds:
+            return True
+        return not process_finished_season(
+            client, season, clan_tag, league_name, completed, dry_run=dry_run)
     round_no, war_tags = current
 
     # Backfill hasil round-round sebelumnya yang kelewat saat monitor mati.
@@ -115,7 +120,7 @@ def run_cycle(client, settings, dry_run=False):
         war_tag, war = find_clan_war(client, war_tags, clan_tag)
     if war is None:
         log.warning("War klan tidak ditemukan di round %d.", round_no)
-        return
+        return True
 
     ours, opp = sides(war, clan_tag)
     state = war.get("state")
@@ -132,7 +137,7 @@ def run_cycle(client, settings, dry_run=False):
              round_no, total_rounds, state, ours["name"], opp["name"])
 
     if state == "preparation":
-        return
+        return True
     if state == "inWar":
         if not db.is_notified(round_id, "start"):
             rank, rank_total, rank_stars = clan_standing(season, clan_tag)
@@ -150,7 +155,7 @@ def run_cycle(client, settings, dry_run=False):
                 text = build_reminder_message(
                     round_no, total_rounds, war, missing, end_time, clan_tag=clan_tag)
                 send_notification("reminder", round_id, text, reminder_time, dry_run)
-        return
+        return True
     if state == "warEnded":
         if not db.is_notified(round_id, "result"):
             store_round_results(client, season, round_no, war_tags)
@@ -165,5 +170,6 @@ def run_cycle(client, settings, dry_run=False):
             send_notification("result", round_id, text, end_time, dry_run)
         if settings.summary_enabled:
             record_finished_round(round_id, war, clan_tag)
-        return
+        return True
     log.warning("State war tidak dikenal: %s", state)
+    return True

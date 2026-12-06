@@ -35,26 +35,87 @@ class ConfigTests(unittest.TestCase):
             os.environ["GROUP_TARGET"] = ""
             self.assertEqual(notify.default_target(), "dm")
 
+    def test_idle_interval_is_configurable_and_not_shorter_than_active(self):
+        with patch.dict(os.environ, POLL_SECONDS="120", CWL_IDLE_POLL_SECONDS="500", clear=True):
+            self.assertEqual(Settings.from_env().idle_poll_seconds, 500)
+            os.environ["CWL_IDLE_POLL_SECONDS"] = "60"
+            self.assertEqual(Settings.from_env().idle_poll_seconds, 120)
+            os.environ["CWL_IDLE_POLL_SECONDS"] = "0"
+            with self.assertRaisesRegex(ValueError, "CWL_IDLE_POLL_SECONDS"):
+                Settings.from_env()
+
 
 class CliTests(unittest.TestCase):
-    def test_once_initializes_schema_and_runs_only_one_cycle(self):
+    def test_once_runs_both_monitors_with_dry_run(self):
         with ExitStack() as stack:
             stack.enter_context(patch.object(sys, "argv", ["monitor.py", "--once", "--dry-run"]))
             stack.enter_context(patch.dict(os.environ, CLAN_TAG=CLAN, POLL_SECONDS="120",
-                                           REMINDER_HOURS_BEFORE_END="3"))
+                                           REMINDER_HOURS_BEFORE_END="3", clear=True))
             load_env = stack.enter_context(patch.object(monitor, "load_dotenv"))
             stack.enter_context(patch.object(monitor, "RotatingFileHandler"))
             stack.enter_context(patch.object(monitor.logging, "basicConfig"))
             client = stack.enter_context(patch.object(monitor.coc, "CocClient"))
             init_schema = stack.enter_context(patch.object(monitor.db, "init_schema"))
+            classic_schema = stack.enter_context(patch.object(monitor.classic_storage, "init_schema"))
+            classic_cycle = stack.enter_context(patch.object(monitor, "run_classic_cycle"))
             run_cycle = stack.enter_context(patch.object(monitor, "run_cycle"))
             sleep = stack.enter_context(patch.object(monitor.time, "sleep"))
             monitor.main()
         load_env.assert_called_once_with()
         init_schema.assert_called_once_with()
+        classic_schema.assert_not_called()
+        classic_cycle.assert_called_once_with(client.return_value, CLAN, dry_run=True)
         run_cycle.assert_called_once_with(client.return_value, Settings(CLAN, 120, 3.0),
                                           dry_run=True)
         sleep.assert_not_called()
+
+    def test_schedule_keeps_classic_running_while_cwl_is_idle(self):
+        now = 0
+        classic_polls = []
+        cwl_polls = []
+
+        def sleep(delay):
+            nonlocal now
+            self.assertGreater(delay, 0)
+            now += delay
+            if now > 750:
+                raise KeyboardInterrupt
+
+        def poll_classic(client, tag, **kwargs):
+            classic_polls.append((now, tag))
+            if now == 0 and tag == "#ONE":
+                raise RuntimeError("Classic War offline")
+
+        def poll_cwl(*args, **kwargs):
+            cwl_polls.append(now)
+            if now == 500:
+                raise RuntimeError("CWL offline")
+            return now != 0
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(sys, "argv", ["monitor.py"]))
+            stack.enter_context(patch.dict(os.environ, CLASSIC_CLAN_TAGS="#ONE,#TWO",
+                                           POLL_SECONDS="120", CWL_IDLE_POLL_SECONDS="500",
+                                           clear=True))
+            stack.enter_context(patch.object(monitor, "load_dotenv"))
+            stack.enter_context(patch.object(monitor, "RotatingFileHandler"))
+            stack.enter_context(patch.object(monitor.logging, "basicConfig"))
+            stack.enter_context(patch.object(monitor.coc, "CocClient"))
+            init_schema = stack.enter_context(patch.object(monitor.db, "init_schema"))
+            classic_schema = stack.enter_context(patch.object(monitor.classic_storage, "init_schema"))
+            stack.enter_context(patch.object(monitor, "run_classic_cycle", side_effect=poll_classic))
+            stack.enter_context(patch.object(monitor, "run_cycle", side_effect=poll_cwl))
+            stack.enter_context(patch.object(monitor.time, "monotonic", side_effect=lambda: now))
+            stack.enter_context(patch.object(monitor.time, "sleep", side_effect=sleep))
+            stack.enter_context(self.assertLogs("coc-bot", level="ERROR"))
+            with self.assertRaises(KeyboardInterrupt):
+                monitor.main()
+
+        init_schema.assert_called_once_with()
+        classic_schema.assert_called_once_with()
+        self.assertEqual(classic_polls, [(t, tag) for t in range(0, 721, 120)
+                                        for tag in ("#ONE", "#TWO")])
+        self.assertEqual(cwl_polls, [0, 500, 620, 740])
 
 
 class CycleTests(unittest.TestCase):
@@ -112,7 +173,21 @@ class CycleTests(unittest.TestCase):
         return 11
 
     def run_cycle(self, **kwargs):
-        cycle.run_cycle(self.client, self.settings, **kwargs)
+        return cycle.run_cycle(self.client, self.settings, **kwargs)
+
+    def test_no_league_group_is_idle(self):
+        for group in (None, {"state": "notInWar"}):
+            with self.subTest(group=group):
+                self.client.get_leaguegroup.return_value = group
+                self.assertFalse(self.run_cycle())
+        self.client.get_clan.assert_not_called()
+        self.db.upsert_season.assert_not_called()
+
+    def test_league_waiting_for_first_war_stays_active(self):
+        self.client.get_leaguegroup.return_value.update(
+            state="preparation", rounds=[{"warTags": ["#0"]}])
+        self.assertTrue(self.run_cycle())
+        self.client.get_war.assert_not_called()
 
     def test_round_progression_preserves_messages_and_deduplication(self):
         self.run_cycle()

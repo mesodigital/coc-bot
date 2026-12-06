@@ -1,11 +1,14 @@
 # COC-BOT — Monitor CWL dan Classic War
 
-CWL dijalankan dengan `monitor.py`. [Monitor Classic War](#monitor-classic-war)
-bersifat opsional dan dijalankan terpisah dengan `python -m classic_war`.
+`monitor.py` menjalankan CWL dan [Classic War](#monitor-classic-war) dalam
+satu service `coc-bot`. Classic War dicek tiap 10 menit secara default. CWL
+menggunakan interval yang sama saat ada liga atau hasil/rekap masih diproses;
+saat tidak aktif, bot hanya mengecek liga tiap 6 jam. Jadwalnya mengikuti
+status dari API CoC, bukan tanggal tetap. Liga baru bisa terdeteksi hingga
+satu interval idle setelah tersedia di API.
 
-Monitor CWL otomatis di server A5. Bot mengambil data dari API CoC tiap 10
-menit (default), menyimpan status di Postgres (`cocbot`), dan mengirim
-notifikasi WhatsApp dari A5 via Evolution API, tanpa lewat server Muse.
+Kedua monitor menyimpan status di Postgres (`cocbot`) dan mengirim notifikasi
+WhatsApp via Evolution API di server A5, tanpa lewat server Muse.
 
 ## Notifikasi per round
 
@@ -49,7 +52,7 @@ dikirim.
 
 | File | Tanggung jawab |
 | --- | --- |
-| `monitor.py` | Entry point: argumen CLI, log, dan loop polling. |
+| `monitor.py` | Entry point bersama: argumen CLI, log, dan jadwal polling Classic War dan CWL. |
 | `cwl/config.py` | Baca `.env` dan konfigurasi polling. |
 | `cwl/cycle.py` | Pilih round aktif, simpan data war, dan tentukan kapan notifikasi dipicu. |
 | `cwl/war.py` | Baca payload war, pilih sisi klan, dan konversi waktu ke WIB. |
@@ -68,7 +71,9 @@ isi `.env` dengan konfigurasi environment tersebut. Di Linux, gunakan izin
 `chmod 600 .env`. Variabel yang sudah ada di environment didahulukan.
 
 - `CLAN_TAG`: tag klan yang dipantau.
-- `POLL_SECONDS`: interval polling, default `600` detik.
+- `POLL_SECONDS`: interval Classic War dan CWL aktif, default `600` detik.
+- `CWL_IDLE_POLL_SECONDS`: interval cek CWL saat tidak aktif, default `21600`
+  detik (6 jam). Interval efektif tidak boleh lebih pendek dari `POLL_SECONDS`.
 - `REMINDER_HOURS_BEFORE_END`: jarak waktu pengingat dari akhir war, default `2` jam.
 - `GROUP_TARGET`: tujuan utama; jika kosong, pengiriman memakai `WA_TARGET`.
 - `CWL_SUMMARY_ENABLED`: default mati. Tambahkan `CWL_SUMMARY_ENABLED=1` di `.env`
@@ -96,7 +101,7 @@ venv/bin/python -m unittest discover -s tests -v
 ## Menjalankan di Linux
 
 ```bash
-# satu cycle dengan API dan DB yang dikonfigurasi, tanpa kirim pesan CWL
+# satu cycle untuk Classic War dan CWL, tanpa kirim notifikasi war
 venv/bin/python monitor.py --once --dry-run
 
 # kirim satu pesan tes sungguhan ke tujuan WhatsApp yang dikonfigurasi
@@ -106,21 +111,25 @@ venv/bin/python monitor.py --test-notify
 /root/muse/coc-bot/venv/bin/python /root/muse/coc-bot/monitor.py
 ```
 
-`--dry-run` bukan simulasi offline: monitor tetap membaca API, menginisialisasi
-skema, dan menyimpan status ke Postgres. Opsi itu menahan notifikasi CWL, bukan
-peringatan token maupun perintah `--test-notify`. Jika rekap aktif dan memenuhi
-syarat, `--dry-run` mencetak rekap tanpa mengirim atau menandainya sebagai
-terkirim. Untuk validasi tanpa efek samping, gunakan tes di `tests/`.
+`--dry-run` bukan simulasi offline: kedua monitor tetap membaca API. CWL
+menginisialisasi skema dan menyimpan status ke Postgres; Classic War tidak
+mengakses Postgres. Opsi ini menahan notifikasi war, bukan peringatan token
+CWL maupun perintah `--test-notify`. Jika rekap aktif dan memenuhi syarat,
+`--dry-run` mencetak rekap tanpa mengirim atau menandainya sebagai terkirim.
+Untuk validasi tanpa efek samping, gunakan tes di `tests/`.
 
 ## Deploy ke service yang sudah berjalan (systemd)
 
 Untuk update di server yang sama, pertahankan `monitor.py`, `.env`, `venv/`,
 unit systemd, dan database yang sudah ada. Startup menerapkan `schema.sql`
-secara idempoten: tabel `round_player_stats` dan `season_summary_notifications`
-ditambahkan tanpa menghapus atau mengubah tabel lama. Tidak perlu menjalankan
-SQL manual jika user Postgres yang dipakai service memiliki izin membuat tabel
-di skema aktif. Jika tidak, minta admin database menerapkan `schema.sql` dan
-memberi akses baca/tulis ke kedua tabel baru sebelum restart.
+dan `classic_war/schema.sql` secara idempoten. Tidak perlu menjalankan SQL
+manual jika user Postgres yang dipakai service memiliki izin membuat tabel
+di skema aktif. Jika tidak, minta admin database menerapkan kedua skema dan
+memberi akses baca/tulis ke tabel baru sebelum restart.
+
+Jika sebelumnya ada unit Classic War terpisah, hentikan dan nonaktifkan unit
+itu sebelum restart `coc-bot` agar kedua proses tidak mengirim pesan yang sama.
+Tidak perlu mengubah `ExecStart` selama unit `coc-bot` menjalankan `monitor.py`.
 
 Deploy pertama kali dengan `CWL_SUMMARY_ENABLED` kosong atau `0` agar tidak ada
 pengiriman rekap baru. Dari checkout server, catat commit aktif untuk rollback,
@@ -201,8 +210,8 @@ selama masih tersedia di endpoint `currentwar`.
 Classic War menggunakan `.env` yang sama untuk CoC API, Postgres, dan Evolution
 API. Pastikan war log setiap klan disetel publik. Atur `CLASSIC_CLAN_TAGS` untuk
 memantau satu atau beberapa klan, dipisahkan dengan koma. Jika tidak diisi,
-Classic War memakai `CLAN_TAG` dari `.env` atau environment. Tag pertama dan
-kedua di contoh berikut hanya ilustrasi:
+Classic War memakai `CLAN_TAG`. Dalam service gabungan, jika keduanya tidak
+diisi, Classic War mengikuti klan default CWL. Tag berikut hanya ilustrasi:
 
 ```dotenv
 CLASSIC_CLAN_TAGS="#TAGKLAN1,#TAGKLAN2"
@@ -223,16 +232,15 @@ venv/bin/python -m classic_war.demo
 # Kirim empat pesan dummy ke nomor pribadi WA_TARGET saja (tidak pernah ke grup)
 venv/bin/python -m classic_war.demo --send
 
-# Jalankan monitor Classic War dengan notifikasi aktif
+# Alternatif standalone: jangan jalankan jika service gabungan sudah aktif
 venv/bin/python -m classic_war
 ```
 
 Di Windows, gunakan `.\venv\Scripts\python.exe` sebagai pengganti `venv/bin/python`.
 Preview `--dry-run` tetap membaca API CoC dan menampilkan pesan terlepas dari
-riwayat kirim. Untuk systemd, buat unit terpisah dengan `WorkingDirectory` ke
-root repo dan `ExecStart` yang menjalankan Python venv dengan `-m classic_war`.
-Unit CWL yang sudah ada tidak perlu diubah. Log Classic War ada di
-`classic-war.log`.
+riwayat kirim. Untuk pemakaian rutin, jalankan `monitor.py` lewat unit
+`coc-bot` yang sama. Log kedua monitor masuk ke `monitor.log`. Mode standalone
+`python -m classic_war` tetap tersedia dan menulis ke `classic-war.log`.
 
 ### Struktur folder Classic War
 

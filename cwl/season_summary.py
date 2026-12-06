@@ -28,10 +28,10 @@ def _complete_snapshot(round_row, players):
             and sum(p["attacks"] for p in players) == round_row["our_attacks"])
 
 
-def process_finished_season(client, season, clan_tag, league_name, rounds, *, dry_run=False):
-    """Ronde sudah dikonfirmasi final oleh cycle; lengkapi snapshot lalu kirim."""
+def process_finished_season(client, season, clan_tag, league_name, rounds, *, dry_run=False) -> bool:
+    """Lengkapi snapshot dan laporkan apakah rekap sudah tercatat terkirim."""
     if db.is_season_summary_notified(season, clan_tag):
-        return
+        return True
     all_players = []
     missing = []
     for row in rounds:
@@ -52,8 +52,8 @@ def process_finished_season(client, season, clan_tag, league_name, rounds, *, dr
     if missing:
         log.warning("Rekap CWL %s ditunda: data akhir belum lengkap untuk round %s.",
                     season, ", ".join(map(str, missing)))
-        return
+        return False
 
     text = build_season_summary_message(
         league_name, season_label(season), rounds, summarize_players(all_players))
-    send_season_summary(season, clan_tag, text, dry_run=dry_run)
+    return send_season_summary(season, clan_tag, text, dry_run=dry_run)

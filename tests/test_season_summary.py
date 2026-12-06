@@ -131,26 +131,26 @@ class SeasonSummaryCycleTests(unittest.TestCase):
         return patcher.start()
 
     def poll(self, **kwargs):
-        cycle.run_cycle(self.client, self.settings, **kwargs)
+        return cycle.run_cycle(self.client, self.settings, **kwargs)
 
     def test_flag_off_and_group_not_ended_do_not_prepare_summary(self):
-        cycle.run_cycle(self.client, replace(self.settings, summary_enabled=False))
+        self.assertFalse(cycle.run_cycle(self.client, replace(self.settings, summary_enabled=False)))
         self.client.get_leaguegroup.return_value["state"] = "inWar"
-        self.poll()
+        self.assertTrue(self.poll())
         self.db.is_season_summary_notified.assert_not_called()
         self.client.get_war.assert_not_called()
         self.send.assert_not_called()
 
     def test_placeholder_round_blocks_summary(self):
         self.client.get_leaguegroup.return_value["rounds"][1]["warTags"] = ["#0"]
-        self.poll()
+        self.assertTrue(self.poll())
         self.db.is_season_summary_notified.assert_not_called()
         self.send.assert_not_called()
 
     def test_backfill_only_missing_snapshot_and_send_once(self):
         self.snapshots[11] = collect_round_player_stats(self.wars["#WAR1"], CLAN)
-        self.poll()
-        self.poll()
+        self.assertFalse(self.poll())
+        self.assertFalse(self.poll())
         self.client.get_war.assert_called_once_with("#WAR2")
         self.assertIn(12, self.snapshots)
         self.send.assert_called_once()
@@ -183,10 +183,10 @@ class SeasonSummaryCycleTests(unittest.TestCase):
     def test_failed_summary_is_not_marked_and_retries(self):
         self.send.side_effect = [RuntimeError("offline"), {"status": "ERROR"}, {"status": "PENDING"}]
         with self.assertLogs("coc-bot", level="ERROR"):
-            self.poll()
-            self.poll()
+            self.assertTrue(self.poll())
+            self.assertTrue(self.poll())
         self.db.mark_season_summary_notified.assert_not_called()
-        self.poll()
+        self.assertFalse(self.poll())
         self.db.mark_season_summary_notified.assert_called_once()
 
     def test_last_round_result_is_sent_before_season_summary(self):
@@ -196,13 +196,13 @@ class SeasonSummaryCycleTests(unittest.TestCase):
         self.db.upsert_round.return_value = 12
         self.db.has_war_results.return_value = True
 
-        self.poll()
+        self.assertTrue(self.poll())
         self.send.assert_called_once()
         self.assertIn("CWL Selesai", self.send.call_args.args[0])
         self.db.mark_season_summary_notified.assert_not_called()
         self.assertIn(12, self.snapshots)
 
-        self.poll()
+        self.assertFalse(self.poll())
         self.assertEqual(self.send.call_count, 2)
         self.assertIn("Rekap Musim CWL", self.send.call_args.args[0])
         self.db.mark_season_summary_notified.assert_called_once()
