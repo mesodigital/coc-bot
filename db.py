@@ -191,6 +191,60 @@ def get_roster(round_id):
         conn.close()
 
 
+def save_round_player_stats(round_id, players):
+    """Ganti snapshot final satu ronde secara atomik."""
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM round_player_stats WHERE round_id = %s", (round_id,))
+            cur.executemany(
+                """INSERT INTO round_player_stats
+                   (round_id, player_tag, player_name, attacks, stars, destruction_total,
+                    three_stars, zero_stars, one_star)
+                   VALUES (%(round_id)s, %(player_tag)s, %(player_name)s, %(attacks)s,
+                           %(stars)s, %(destruction_total)s, %(three_stars)s,
+                           %(zero_stars)s, %(one_star)s)""",
+                [dict(player, round_id=round_id) for player in players])
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_round_player_stats(round_id):
+    conn = get_conn()
+    try:
+        with _dict_cur(conn) as cur:
+            cur.execute("SELECT * FROM round_player_stats WHERE round_id = %s", (round_id,))
+            return cur.fetchall()
+    finally:
+        conn.close()
+
+
+def is_season_summary_notified(season, clan_tag):
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM season_summary_notifications "
+                        "WHERE season = %s AND clan_tag = %s", (season, clan_tag))
+            return cur.fetchone() is not None
+    finally:
+        conn.close()
+
+
+def mark_season_summary_notified(season, clan_tag, target, body):
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO season_summary_notifications (season, clan_tag, target, body)
+                   VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (season, clan_tag) DO NOTHING""",
+                (season, clan_tag, target, body))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def save_war_result(season, round_no, war_tag, clan_tag, clan_name,
                     stars, destruction, attacks):
     conn = get_conn()

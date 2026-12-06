@@ -53,7 +53,7 @@ class CocClient:
                 return None
             if resp.status_code in (401, 403):
                 raise AuthError(
-                    "CoC API menolak token (HTTP %s)" % resp.status_code,
+                    f"CoC API menolak token (HTTP {resp.status_code})",
                     resp.status_code)
             if resp.status_code == 429:
                 log.warning("API rate limit (429), tunggu 60 dtk")
@@ -61,19 +61,19 @@ class CocClient:
                 last_exc = ApiError("rate limited", 429)
                 continue
             last_exc = ApiError(
-                "HTTP %s: %s" % (resp.status_code, resp.text[:200]),
+                f"HTTP {resp.status_code}: {resp.text[:200]}",
                 resp.status_code)
             log.warning("API %s -> HTTP %s, retry %d/3",
                         path, resp.status_code, attempt + 1)
             time.sleep(5 * (attempt + 1))
         raise last_exc if isinstance(last_exc, Exception) else ApiError(
-            "API gagal: %s" % path)
+            f"API gagal: {path}")
 
     def get_leaguegroup(self, clan_tag):
-        return self._get("/clans/%s/currentwar/leaguegroup" % _enc(clan_tag))
+        return self._get(f"/clans/{_enc(clan_tag)}/currentwar/leaguegroup")
 
     def get_war(self, war_tag):
-        return self._get("/clanwarleagues/wars/%s" % _enc(war_tag))
+        return self._get(f"/clanwarleagues/wars/{_enc(war_tag)}")
 
     def get_clan(self, clan_tag):
-        return self._get("/clans/%s" % _enc(clan_tag))
+        return self._get(f"/clans/{_enc(clan_tag)}")

@@ -1,64 +1,171 @@
 # COC-BOT — Monitor Clan War League (CP Clan)
 
-Monitor CWL otomatis di server A5. Polling API CoC tiap 10 menit,
-status tersimpan di Postgres (`cocbot`), notifikasi WhatsApp dikirim
-langsung dari A5 via Evolution API — tanpa lewat server Muse.
+Monitor CWL otomatis di server A5. Bot mengambil data dari API CoC tiap 10
+menit (default), menyimpan status di Postgres (`cocbot`), dan mengirim
+notifikasi WhatsApp dari A5 via Evolution API, tanpa lewat server Muse.
 
-## Notifikasi per round (7 round per musim)
+## Notifikasi per round
 
-1. **War mulai** — lawan (nama, tag, level), liga, round X/7, jumlah
-   pemain, posisi klasemen saat itu, jam battle WIB, transfer pemain
-   (keluar/masuk vs round sebelumnya; round 1 tidak ada transfer).
-2. **H-2 jam sebelum war berakhir** — daftar peserta CWL yang belum
-   attack (diambil dari daftar peserta war, bukan roster klan).
+1. **War mulai** — nama dan level kedua klan, liga, round, jumlah pemain,
+   posisi klasemen, jam battle WIB, dan daftar transfer pemain dibanding
+   round sebelumnya (jika roster sebelumnya tersedia).
+2. **H-2 jam sebelum war berakhir** — daftar peserta CWL yang belum attack
+   (diambil dari daftar peserta war, bukan roster klan).
 3. **War selesai** — skor (bintang, destruction %, serangan),
    menang/kalah/seri, yang tidak attack, dan yang attack 0–1 bintang.
 
-## File
+## Rekap akhir musim CWL (opsional)
 
-- `monitor.py` — loop utama + format pesan
-- `coc.py` — client API CoC (via `https://cocproxy.royaleapi.dev/v1`)
-- `notify.py` — kirim WA via Evolution API
-- `db.py` — Postgres (`cocbot` di container `evolution_postgres`)
-- `schema.sql` — tabel: seasons, rounds, round_members, war_results,
-  notifications
-- `.env` — kredensial (chmod 600): token CoC, Evo API, Postgres, tag klan
-- `venv/` — virtualenv Python (psycopg2 + requests)
-- `monitor.log` — log berputar (1 MB x 3)
+Rekap dikirim sekali per musim dan tag klan, setelah API menandai grup CWL
+`ended`, semua ronde klan punya hasil yang sudah tercatat terkirim, dan
+statistik pemain tiap ronde lengkap. Bot memeriksa kondisi ini saat polling,
+bukan berdasarkan tanggal atau nomor ronde tetap. Tujuannya mengikuti aturan
+normal: `GROUP_TARGET` jika terisi, atau `WA_TARGET` sebagai fallback. Rekap
+tercatat setelah Evolution API menerima pesan. Jika proses berhenti tepat
+antara penerimaan pesan dan pencatatan ke database, rekap bisa terkirim ulang.
 
-## Menjalankan
+Rekap berisi hasil menang/kalah/seri (destruction jadi tiebreak jika bintang
+sama), total bintang dan attack klan, serta maksimal tiga pemain per kategori:
+
+| Statistik | Dasar perhitungan |
+| --- | --- |
+| Kontribusi bintang terbanyak | Jumlah bintang dari semua attack pemain, beserta jumlah attack. Ini bukan bintang yang tercatat di skor klan. |
+| Destruction tertinggi | Jumlah persen destruction tiap attack, bisa melebihi 100%; rata-rata per attack juga ditampilkan. |
+| Paling konsisten | Jumlah attack 3 bintang, dibanding total attack pemain. |
+| Paling sering B0–B1 | Jumlah attack yang menghasilkan 0 atau 1 bintang, dengan rincian B0 dan B1. |
+| Paling sering tidak attack | Ronde saat pemain masuk roster war tanpa attack. Ronde saat pemain tidak masuk roster tidak dihitung. |
+
+Statistik digabung berdasarkan tag pemain agar pergantian nama tidak memecah
+rekap. Klasemen final grup belum termasuk. Jika snapshot ronde lama belum ada,
+bot mencoba mengambil ulang war untuk musim yang masih ditampilkan API.
+Bila API tidak lagi menyediakan league group atau detail war, rekap tidak
+bisa dikirim dari roster dan skor klan saja; rekap parsial sengaja tidak
+dikirim.
+
+## Struktur kode
+
+| File | Tanggung jawab |
+| --- | --- |
+| `monitor.py` | Entry point: argumen CLI, log, dan loop polling. |
+| `cwl/config.py` | Baca `.env` dan konfigurasi polling. |
+| `cwl/cycle.py` | Pilih round aktif, simpan data war, dan tentukan kapan notifikasi dipicu. |
+| `cwl/war.py` | Baca payload war, pilih sisi klan, dan konversi waktu ke WIB. |
+| `cwl/messages.py` | Format teks WhatsApp. Ubah file ini untuk menyesuaikan isi pesan. |
+| `cwl/notifications.py` | Kirim notifikasi CWL, tambahkan catatan keterlambatan, dan catat pengiriman. |
+| `cwl/season_stats.py` | Ekstraksi statistik roster final dan agregasi per pemain. |
+| `cwl/season_summary.py` | Simpan snapshot, lengkapi data ronde lama, dan proses rekap akhir musim. |
+| `coc.py`, `db.py`, `notify.py` | Integrasi dengan API CoC, Postgres, dan Evolution API. |
+| `schema.sql` | Tabel data CWL, snapshot statistik per ronde, dan riwayat pengiriman. |
+| `tests/` | Tes regresi lokal tanpa koneksi ke layanan. |
+
+## Konfigurasi
+
+`.env.example` mendokumentasikan variabel yang tersedia. Untuk instalasi baru,
+isi `.env` dengan konfigurasi environment tersebut. Di Linux, gunakan izin
+`chmod 600 .env`. Variabel yang sudah ada di environment didahulukan.
+
+- `CLAN_TAG`: tag klan yang dipantau.
+- `POLL_SECONDS`: interval polling, default `600` detik.
+- `REMINDER_HOURS_BEFORE_END`: jarak waktu pengingat dari akhir war, default `2` jam.
+- `GROUP_TARGET`: tujuan utama; jika kosong, pengiriman memakai `WA_TARGET`.
+- `CWL_SUMMARY_ENABLED`: default mati. Tambahkan `CWL_SUMMARY_ENABLED=1` di `.env`
+  atau environment service untuk mulai menyimpan statistik pemain dan mengirim
+  rekap. Disarankan aktif sebelum ronde pertama agar tidak bergantung pada backfill.
+  Mengubah nilai ini memerlukan restart service.
+
+## Pengujian lokal tanpa menyentuh production
+
+Tes memakai mock untuk database, API CoC, dan pengiriman WhatsApp. Tidak perlu
+`.env`. Di Windows, pasang `tzdata` agar `zoneinfo` dapat membaca `Asia/Jakarta`.
+
+```powershell
+python -m venv venv
+.\venv\Scripts\python.exe -m pip install requests psycopg2-binary tzdata
+.\venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Di Linux dengan virtualenv yang sudah tersedia:
 
 ```bash
-# uji satu cycle tanpa kirim WA
+venv/bin/python -m unittest discover -s tests -v
+```
+
+## Menjalankan di Linux
+
+```bash
+# satu cycle dengan API dan DB yang dikonfigurasi, tanpa kirim pesan CWL
 venv/bin/python monitor.py --once --dry-run
 
-# kirim satu pesan tes ke WA
+# kirim satu pesan tes sungguhan ke tujuan WhatsApp yang dikonfigurasi
 venv/bin/python monitor.py --test-notify
 
 # jalan terus (foreground)
 /root/muse/coc-bot/venv/bin/python /root/muse/coc-bot/monitor.py
 ```
 
-## Service (systemd)
+`--dry-run` bukan simulasi offline: monitor tetap membaca API, menginisialisasi
+skema, dan menyimpan status ke Postgres. Opsi itu menahan notifikasi CWL, bukan
+peringatan token maupun perintah `--test-notify`. Jika rekap aktif dan memenuhi
+syarat, `--dry-run` mencetak rekap tanpa mengirim atau menandainya sebagai
+terkirim. Untuk validasi tanpa efek samping, gunakan tes di `tests/`.
+
+## Deploy ke service yang sudah berjalan (systemd)
+
+Untuk update di server yang sama, pertahankan `monitor.py`, `.env`, `venv/`,
+unit systemd, dan database yang sudah ada. Startup menerapkan `schema.sql`
+secara idempoten: tabel `round_player_stats` dan `season_summary_notifications`
+ditambahkan tanpa menghapus atau mengubah tabel lama. Tidak perlu menjalankan
+SQL manual jika user Postgres yang dipakai service memiliki izin membuat tabel
+di skema aktif. Jika tidak, minta admin database menerapkan `schema.sql` dan
+memberi akses baca/tulis ke kedua tabel baru sebelum restart.
+
+Deploy pertama kali dengan `CWL_SUMMARY_ENABLED` kosong atau `0` agar tidak ada
+pengiriman rekap baru. Dari checkout server, catat commit aktif untuk rollback,
+lalu tarik perubahan dan jalankan tes lokal sebelum restart:
 
 ```bash
-cp coc-bot.service /etc/systemd/system/coc-bot.service
-systemctl daemon-reload
-systemctl enable --now coc-bot
+git rev-parse HEAD
+git pull --ff-only && venv/bin/python -m unittest discover -s tests -v && systemctl restart coc-bot
 systemctl status coc-bot
-journalctl -u coc-bot -f
+journalctl -u coc-bot -n 50 --no-pager
 ```
 
-## Catatan
+Jika pull atau tes gagal, jangan restart sampai masalahnya selesai. Jika
+startup gagal karena izin skema, periksa `journalctl` dan izin user Postgres.
+Setelah service stabil, aktifkan `CWL_SUMMARY_ENABLED=1` dan restart jika
+rekap sudah diinginkan. Untuk menghentikan fitur rekap, set `0` dan restart;
+tidak perlu menghapus tabel baru. Jangan jalankan monitor kedua dengan DB dan
+target WA production sementara service aktif.
 
-- Tiap notifikasi dicatat di tabel `notifications` (UNIQUE round+kind),
-  jadi restart service tidak bikin kirim ganda.
-- Kalau A5 sempat mati: begitu nyala, event yang kelewat tetap dikirim
-  (dengan catatan terlambat); pengingat H-2 yang kelewat dilewati saja.
-- Klasemen dihitung dari `war_results` (total bintang, tiebreak
-  rata-rata destruction) dari round-round yang sudah selesai.
-- Postgres hidup di Docker (`evolution_postgres`, Postgres 15). Monitor
-  terhubung via IP bridge container; kalau IP berubah, `db.py` refresh
-  otomatis lewat `docker inspect`.
-- Token API CoC bermasalah (403) -> monitor kirim satu peringatan WA
-  per jam sampai token diperbaiki.
+## Jika pindah ke server Linux baru
+
+1. Clone repo dan buat virtualenv baru dengan Python 3.9+:
+   `python3 -m venv venv`, lalu `venv/bin/python -m pip install requests psycopg2-binary`.
+   Pastikan data zona waktu sistem untuk `Asia/Jakarta` tersedia.
+2. Salin `.env` dan unit service lama secara terpisah dari Git. Atur izin
+   `.env` ke `600`, sesuaikan path Python dan `monitor.py` di `ExecStart`,
+   serta periksa konfigurasi Postgres dan Evolution API di server tujuan.
+3. Jalankan tes lokal terlebih dahulu. Jika database juga dipindahkan, hentikan
+   service lama sebelum dump final, lalu restore database `cocbot` secara utuh
+   di server tujuan. Pertahankan `notifications`, `season_summary_notifications`,
+   dan `round_player_stats` agar riwayat pengiriman dan statistik tidak hilang.
+   Jika tetap memakai database lama, cukup arahkan konfigurasi ke database
+   tersebut; tidak perlu dump/restore.
+4. Pastikan service lama sudah berhenti sebelum menyalakan service baru,
+   kemudian periksa status dan log. Tidak perlu menyalin `venv/`, log lama,
+   atau `__pycache__/`.
+
+## Catatan operasional
+
+- Notifikasi yang sukses dicatat di tabel `notifications` (`UNIQUE` pada pasangan
+  round dan jenis), supaya tidak dikirim ulang setelah restart biasa.
+- Pesan yang diproses lebih dari 15 menit setelah waktu pemicunya diberi catatan
+  keterlambatan. Jika war sudah selesai, bot hanya memproses hasil, bukan
+  mengirim ulang pesan mulai atau pengingat yang terlewat.
+- Klasemen dihitung dari `war_results`: total bintang, dengan rata-rata
+  destruction sebagai tiebreak.
+- Postgres production berjalan di Docker (`evolution_postgres`, Postgres 15).
+  Jika `PG_HOST` kosong, `db.py` mencari IP container lewat `docker inspect`.
+- Monitor menulis `monitor.log` (rotasi 1 MB, 3 cadangan). Jika token CoC
+  ditolak, monitor mencoba mengirim peringatan WA dengan jeda satu jam
+  antara peringatan yang sukses.

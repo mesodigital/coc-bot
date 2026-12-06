@@ -71,5 +71,29 @@ CREATE TABLE IF NOT EXISTS notifications (
     UNIQUE (round_id, kind)
 );
 
+-- Snapshot final per peserta. Baris dengan attacks = 0 adalah peserta yang absen.
+CREATE TABLE IF NOT EXISTS round_player_stats (
+    round_id          INT REFERENCES rounds(id) ON DELETE CASCADE,
+    player_tag        TEXT NOT NULL,
+    player_name       TEXT NOT NULL,
+    attacks           INT NOT NULL,
+    stars             INT NOT NULL,
+    destruction_total NUMERIC(7,2) NOT NULL,
+    three_stars       INT NOT NULL,
+    zero_stars        INT NOT NULL,
+    one_star          INT NOT NULL,
+    PRIMARY KEY (round_id, player_tag)
+);
+
+-- Rekap dicatat terpisah dari notifikasi per ronde.
+CREATE TABLE IF NOT EXISTS season_summary_notifications (
+    season   TEXT NOT NULL,
+    clan_tag TEXT NOT NULL,
+    sent_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    target   TEXT NOT NULL,
+    body     TEXT NOT NULL,
+    PRIMARY KEY (season, clan_tag)
+);
+
 CREATE INDEX IF NOT EXISTS idx_rounds_season ON rounds(season, round_no);
 CREATE INDEX IF NOT EXISTS idx_war_results_season ON war_results(season, round_no);
