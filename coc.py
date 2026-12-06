@@ -69,6 +69,9 @@ class CocClient:
         raise last_exc if isinstance(last_exc, Exception) else ApiError(
             f"API gagal: {path}")
 
+    def get_current_war(self, clan_tag):
+        return self._get(f"/clans/{_enc(clan_tag)}/currentwar")
+
     def get_leaguegroup(self, clan_tag):
         return self._get(f"/clans/{_enc(clan_tag)}/currentwar/leaguegroup")
 

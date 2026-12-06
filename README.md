@@ -1,4 +1,7 @@
-# COC-BOT — Monitor Clan War League (CP Clan)
+# COC-BOT — Monitor CWL dan Classic War
+
+CWL dijalankan dengan `monitor.py`. [Monitor Classic War](#monitor-classic-war)
+bersifat opsional dan dijalankan terpisah dengan `python -m classic_war`.
 
 Monitor CWL otomatis di server A5. Bot mengambil data dari API CoC tiap 10
 menit (default), menyimpan status di Postgres (`cocbot`), dan mengirim
@@ -134,8 +137,8 @@ Jika pull atau tes gagal, jangan restart sampai masalahnya selesai. Jika
 startup gagal karena izin skema, periksa `journalctl` dan izin user Postgres.
 Setelah service stabil, aktifkan `CWL_SUMMARY_ENABLED=1` dan restart jika
 rekap sudah diinginkan. Untuk menghentikan fitur rekap, set `0` dan restart;
-tidak perlu menghapus tabel baru. Jangan jalankan monitor kedua dengan DB dan
-target WA production sementara service aktif.
+tidak perlu menghapus tabel baru. Jangan jalankan instance CWL kedua dengan DB
+dan target WA production sementara service CWL aktif.
 
 ## Jika pindah ke server Linux baru
 
@@ -169,3 +172,119 @@ target WA production sementara service aktif.
 - Monitor menulis `monitor.log` (rotasi 1 MB, 3 cadangan). Jika token CoC
   ditolak, monitor mencoba mengirim peringatan WA dengan jeda satu jam
   antara peringatan yang sukses.
+
+## Monitor Classic War
+
+Monitor ini memakai endpoint `/clans/{clanTag}/currentwar`, bukan endpoint
+league group CWL. Notifikasi WhatsApp dikirim berdasarkan fase war saat polling:
+
+| Notifikasi | Isi |
+| --- | --- |
+| Persiapan dimulai | Level, win streak, serta rekor menang/seri/kalah kedua klan sejauh tersedia di API, plus jadwal battle dalam WIB. |
+| Battle dimulai | Jadwal battle dalam WIB dan jatah attack per pemain. |
+| H-3 jam | Skor sementara, estimasi peluang menang, batas waktu dalam WIB, dan sisa jatah attack tiap peserta. |
+| War selesai | Skor final dan hasil menang/kalah/seri. Destruction menjadi penentu jika bintang sama. Sorotan tim: Sipaling Gosonk (B0–B1), Sipaling Gercep (durasi attack terpendek), Sipaling Pikun (sisa jatah), dan Teguh (base diserang minimal dua kali, tetapi tidak rata). |
+
+Peluang menang adalah **estimasi**, bukan angka resmi CoC. Simulasi memakai
+hasil attack yang sudah masuk, mencoba serangan pada base yang belum rata, dan
+mengasumsikan kedua klan memakai seluruh sisa jatah. Estimasi tidak ditampilkan
+jika data serangan tidak cukup atau tidak cocok dengan skor resmi di API.
+
+Pemicu H-3 dikirim pada polling pertama dalam tiga jam terakhir, bukan selalu
+tepat pada menitnya. Bot tidak mengirim fase lama yang terlewat: jika pertama
+kali melihat battle pada jendela H-3, bot hanya mengirim pengingat; jika API
+sudah menandai war selesai, bot hanya mengirim hasil. Hasil hanya bisa dikirim
+selama masih tersedia di endpoint `currentwar`.
+
+### Konfigurasi dan cara menjalankan
+
+Classic War menggunakan `.env` yang sama untuk CoC API, Postgres, dan Evolution
+API. Pastikan war log setiap klan disetel publik. Atur `CLASSIC_CLAN_TAGS` untuk
+memantau satu atau beberapa klan, dipisahkan dengan koma. Jika tidak diisi,
+Classic War memakai `CLAN_TAG` dari `.env` atau environment. Tag pertama dan
+kedua di contoh berikut hanya ilustrasi:
+
+```dotenv
+CLASSIC_CLAN_TAGS="#TAGKLAN1,#TAGKLAN2"
+POLL_SECONDS=600
+```
+
+Notifikasi rutin Classic War dikirim ke `GROUP_TARGET` atau, jika kosong, ke
+`WA_TARGET`. Pengingatnya selalu H-3; `REMINDER_HOURS_BEFORE_END` hanya untuk CWL.
+Dari root repo di Linux:
+
+```bash
+# Lihat pesan fase saat ini dari API, tanpa mengakses Postgres atau mengirim WA
+venv/bin/python -m classic_war --once --dry-run
+
+# Lihat empat contoh offline, tanpa data war asli, WA, atau Postgres
+venv/bin/python -m classic_war.demo
+
+# Kirim empat pesan dummy ke nomor pribadi WA_TARGET saja (tidak pernah ke grup)
+venv/bin/python -m classic_war.demo --send
+
+# Jalankan monitor Classic War dengan notifikasi aktif
+venv/bin/python -m classic_war
+```
+
+Di Windows, gunakan `.\venv\Scripts\python.exe` sebagai pengganti `venv/bin/python`.
+Preview `--dry-run` tetap membaca API CoC dan menampilkan pesan terlepas dari
+riwayat kirim. Untuk systemd, buat unit terpisah dengan `WorkingDirectory` ke
+root repo dan `ExecStart` yang menjalankan Python venv dengan `-m classic_war`.
+Unit CWL yang sudah ada tidak perlu diubah. Log Classic War ada di
+`classic-war.log`.
+
+### Struktur folder Classic War
+
+| File | Tanggung jawab |
+| --- | --- |
+| `classic_war/__main__.py` | Entry point, argumen CLI, dan loop per klan. |
+| `classic_war/config.py` | Daftar tag klan dan interval polling. |
+| `classic_war/cycle.py` | Pemicu notifikasi, pengiriman, dan mode preview. |
+| `classic_war/war.py` | Membaca payload Classic War dan menentukan identitas war. |
+| `classic_war/messages.py` | Edit file ini untuk menyesuaikan teks empat notifikasi. |
+| `classic_war/forecast.py`, `classic_war/recap.py` | Simulasi peluang menang dan hitungan sorotan pemain. |
+| `classic_war/storage.py`, `classic_war/schema.sql` | Arsip war dan riwayat pengiriman Classic War, terpisah dari CWL. |
+| `classic_war/demo.py` | Empat contoh pesan dari data simulasi. |
+
+### Arsip dan analisis Classic War
+
+Setiap polling normal menyimpan payload `currentwar` lengkap dari kedua sisi
+ke `classic_war_snapshots` sebagai JSONB, termasuk roster, serangan, durasi,
+destruction, dan data defense sejauh tersedia dari API. Snapshot yang identik
+tidak dibuat ulang; waktu observasi terakhir diperbarui. `classic_wars`
+menyimpan identitas dan jadwal war, sedangkan `classic_war_clan_profiles`
+menyimpan profil yang berhasil diambil untuk pesan persiapan.
+
+Arsip tidak bergantung pada pesan terkirim atau tidak. Data mulai terkumpul
+setelah monitor versi ini berjalan; war yang sudah tak tersedia di API tidak
+bisa diisi ulang dari riwayat pesan. `--dry-run` dan pesan dummy tidak mengisi
+arsip.
+
+View `classic_war_player_results` berisi satu baris per peserta klan yang
+dipantau per war final, termasuk peserta yang tidak attack. `stars` adalah
+jumlah bintang dari semua attack pemain, bukan selisih bintang pada skor klan.
+Contoh menghitung kontribusi dan pemakaian jatah attack tahun 2027 (WIB):
+
+```sql
+SELECT player_tag,
+       COUNT(*) AS war_diikuti,
+       SUM(stars) AS bintang,
+       SUM(attacks_used) AS attack_dipakai,
+       ROUND(100.0 * SUM(attacks_used) / NULLIF(SUM(attacks_per_member), 0), 1) AS persen_jatah_dipakai,
+       ROUND(SUM(stars)::NUMERIC / NULLIF(SUM(attacks_used), 0), 2) AS bintang_per_attack
+FROM classic_war_player_results
+WHERE end_time >= TIMESTAMPTZ '2027-01-01 00:00:00+07'
+  AND end_time <  TIMESTAMPTZ '2028-01-01 00:00:00+07'
+GROUP BY player_tag
+ORDER BY bintang DESC, player_tag;
+```
+
+Startup normal menerapkan `classic_war/schema.sql` secara otomatis. User
+Postgres service harus bisa membuat objek dan memiliki view tersebut agar
+bisa menerapkan skema saat restart; jika tidak, mintalah admin menerapkan
+skema dengan role service. Saat migrasi database, sertakan tabel arsip dan
+`classic_war_notifications`. Tabel notifikasi mencegah kirim ulang saat
+polling atau restart biasa. Jangan jalankan dua instance Classic War untuk
+klan dan database yang sama. Jika proses berhenti setelah Evolution menerima
+pesan tetapi sebelum riwayat tersimpan, pesan bisa dikirim ulang.
