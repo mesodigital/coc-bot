@@ -1,5 +1,6 @@
 """Template pesan WhatsApp Classic War."""
 from cwl.messages import fmt_time
+from reminders import reminder_label
 
 from .forecast import estimate_win_percent
 from .recap import fastest_hits, low_star_hits, resilient_defenses, unused_attacks
@@ -52,10 +53,10 @@ def _unused_lines(war):
     return [f"• {name} — sisa {remaining} attack" for name, remaining in unused_attacks(war)]
 
 
-def build_reminder_message(war):
+def build_reminder_message(war, *, reminder_seconds=10800):
     max_attacks = war.team_size * war.attacks_per_member
     lines = [
-        "⏰ Pengingat H-3 Jam — Classic War",
+        f"⏰ Pengingat {reminder_label(reminder_seconds)} — Classic War",
         "Waktu tinggal sedikit, nih. Ini posisi kita sekarang:",
         _score_line(war.clan, max_attacks),
         _score_line(war.opponent, max_attacks),

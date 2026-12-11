@@ -71,37 +71,45 @@ def init_schema():
         sql = f.read()
     conn = get_conn()
     try:
-        with conn.cursor() as cur:
+        with conn, conn.cursor() as cur:
             cur.execute(sql)
-        conn.commit()
     finally:
         conn.close()
 
 
-def upsert_season(season, league_id, league_name, state):
+def upsert_season(season, clan_tag, league_id, league_name, state, *,
+                  skip_historical_results=False):
+    """Return the notification cutoff, set only when a scope is first inserted."""
+    if not clan_tag:
+        raise ValueError("A monitored clan tag is required")
     conn = get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                """INSERT INTO seasons (season, league_id, league_name, state)
-                   VALUES (%s, %s, %s, %s)
-                   ON CONFLICT (season) DO UPDATE
+                """INSERT INTO seasons
+                       (season, clan_tag, league_id, league_name, state, notify_since)
+                   VALUES (%s, %s, %s, %s, %s, CASE WHEN %s THEN now() END)
+                   ON CONFLICT (season, clan_tag) DO UPDATE
                    SET league_id = EXCLUDED.league_id,
                        league_name = EXCLUDED.league_name,
                        state = EXCLUDED.state,
-                       updated_at = now()""",
-                (season, league_id, league_name, state))
+                       updated_at = now()
+                   RETURNING notify_since""",
+                (season, clan_tag, league_id, league_name, state, skip_historical_results))
+            notify_since = cur.fetchone()[0]
         conn.commit()
+        return notify_since
     finally:
         conn.close()
 
 
-def get_round(season, round_no):
+def get_round(season, clan_tag, round_no):
     conn = get_conn()
     try:
         with _dict_cur(conn) as cur:
-            cur.execute("SELECT * FROM rounds WHERE season = %s AND round_no = %s",
-                        (season, round_no))
+            cur.execute("SELECT * FROM rounds "
+                        "WHERE season = %s AND clan_tag = %s AND round_no = %s",
+                        (season, clan_tag, round_no))
             return cur.fetchone()
     finally:
         conn.close()
@@ -119,7 +127,7 @@ def upsert_round(season, round_no, war_tag, clan_tag, opponent_tag,
                     opponent_name, opponent_level, team_size, state,
                     prep_start, start_time, end_time)
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (season, round_no) DO UPDATE SET
+                   ON CONFLICT (season, clan_tag, round_no) DO UPDATE SET
                        war_tag = EXCLUDED.war_tag,
                        opponent_tag = EXCLUDED.opponent_tag,
                        opponent_name = EXCLUDED.opponent_name,
@@ -245,40 +253,43 @@ def mark_season_summary_notified(season, clan_tag, target, body):
         conn.close()
 
 
-def save_war_result(season, round_no, war_tag, clan_tag, clan_name,
-                    stars, destruction, attacks):
+def save_war_result(season, monitor_clan_tag, round_no, war_tag, clan_tag,
+                    clan_name, stars, destruction, attacks):
+    if not monitor_clan_tag:
+        raise ValueError("A monitored clan tag is required")
     conn = get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute(
                 """INSERT INTO war_results
-                   (season, round_no, war_tag, clan_tag, clan_name,
-                    stars, destruction, attacks)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (season, round_no, clan_tag) DO UPDATE SET
+                   (season, monitor_clan_tag, round_no, war_tag, clan_tag,
+                    clan_name, stars, destruction, attacks)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (season, monitor_clan_tag, round_no, clan_tag) DO UPDATE SET
                        stars = EXCLUDED.stars,
                        destruction = EXCLUDED.destruction,
                        attacks = EXCLUDED.attacks""",
-                (season, round_no, war_tag, clan_tag, clan_name,
-                 stars, destruction, attacks))
+                (season, monitor_clan_tag, round_no, war_tag, clan_tag,
+                 clan_name, stars, destruction, attacks))
         conn.commit()
     finally:
         conn.close()
 
 
-def has_war_results(season, round_no):
+def has_war_results(season, monitor_clan_tag, round_no):
     conn = get_conn()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) FROM war_results "
-                        "WHERE season = %s AND round_no = %s",
-                        (season, round_no))
-            return cur.fetchone()[0] > 0
+            cur.execute("SELECT EXISTS (SELECT 1 FROM war_results "
+                        "WHERE season = %s AND monitor_clan_tag = %s "
+                        "AND round_no = %s AND monitor_clan_tag <> '')",
+                        (season, monitor_clan_tag, round_no))
+            return cur.fetchone()[0]
     finally:
         conn.close()
 
 
-def standings_rows(season):
+def standings_rows(season, monitor_clan_tag):
     """Klasemen musim: total bintang, tiebreak rata-rata destruction."""
     conn = get_conn()
     try:
@@ -287,10 +298,11 @@ def standings_rows(season):
                 """SELECT clan_tag, clan_name,
                           SUM(stars) AS stars,
                           AVG(destruction) AS destruction
-                   FROM war_results WHERE season = %s
+                   FROM war_results
+                   WHERE season = %s AND monitor_clan_tag = %s AND monitor_clan_tag <> ''
                    GROUP BY clan_tag, clan_name
                    ORDER BY stars DESC, destruction DESC""",
-                (season,))
+                (season, monitor_clan_tag))
             return cur.fetchall()
     finally:
         conn.close()

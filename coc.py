@@ -33,7 +33,7 @@ class CocClient:
         self.session.headers.update({
             "Authorization": "Bearer " + self.token,
             "Accept": "application/json",
-            "User-Agent": "coc-bot/1.0",
+            "User-Agent": "coc-bot/2.0",
         })
 
     def _get(self, path):

@@ -1,11 +1,14 @@
-# COC-BOT — Monitor CWL dan Classic War
+# COC-BOT 2.0 — Monitor CWL dan Classic War
 
-`monitor.py` menjalankan CWL dan [Classic War](#monitor-classic-war) dalam
-satu service `coc-bot`. Classic War dicek tiap 10 menit secara default. CWL
-menggunakan interval yang sama saat ada liga atau hasil/rekap masih diproses;
-saat tidak aktif, bot hanya mengecek liga tiap 6 jam. Jadwalnya mengikuti
-status dari API CoC, bukan tanggal tetap. Liga baru bisa terdeteksi hingga
-satu interval idle setelah tersedia di API.
+Satu service `coc-bot` bisa memantau beberapa klan. Pilih Classic War dan/atau
+CWL per klan, tentukan grup WhatsApp yang menerima pesan, dan atur jadwal
+pengingat masing-masing. Instalasi v1 bisa upgrade dengan `.env` dan unit
+systemd yang sama; lihat [langkah migrasi](#upgrade-dari-v1-di-systemd).
+
+Default polling aktif adalah 10 menit. Setiap klan CWL punya jadwal polling
+sendiri: saat tidak aktif, bot hanya mengecek liga tiap 6 jam. Satu klan idle
+tidak mengubah jadwal klan lain. Liga baru bisa terdeteksi hingga satu
+interval idle setelah tersedia di API.
 
 Kedua monitor menyimpan status di Postgres (`cocbot`) dan mengirim notifikasi
 WhatsApp via Evolution API di server A5, tanpa lewat server Muse.
@@ -15,20 +18,17 @@ WhatsApp via Evolution API di server A5, tanpa lewat server Muse.
 1. **War mulai** — nama dan level kedua klan, liga, round, jumlah pemain,
    posisi klasemen, jam battle WIB, dan daftar transfer pemain dibanding
    round sebelumnya (jika roster sebelumnya tersedia).
-2. **H-2 jam sebelum war berakhir** — daftar peserta CWL yang belum attack
-   (diambil dari daftar peserta war, bukan roster klan).
+2. **Pengingat sebelum war berakhir** — daftar peserta CWL yang belum attack,
+   diambil dari roster war. Default H-2 jam; jadwalnya bisa lebih dari satu.
 3. **War selesai** — skor (bintang, destruction %, serangan),
    menang/kalah/seri, yang tidak attack, dan yang attack 0–1 bintang.
 
 ## Rekap akhir musim CWL (opsional)
 
-Rekap dikirim sekali per musim dan tag klan, setelah API menandai grup CWL
-`ended`, semua ronde klan punya hasil yang sudah tercatat terkirim, dan
-statistik pemain tiap ronde lengkap. Bot memeriksa kondisi ini saat polling,
-bukan berdasarkan tanggal atau nomor ronde tetap. Tujuannya mengikuti aturan
-normal: `GROUP_TARGET` jika terisi, atau `WA_TARGET` sebagai fallback. Rekap
-tercatat setelah Evolution API menerima pesan. Jika proses berhenti tepat
-antara penerimaan pesan dan pencatatan ke database, rekap bisa terkirim ulang.
+Rekap diantrekan sekali per musim dan klan ke tujuan yang sama dengan
+notifikasi ronde. Syaratnya: grup CWL berstatus `ended`, semua hasil ronde
+sudah diproses, dan statistik pemain lengkap. Keberhasilan pengiriman ke satu
+grup tidak bergantung pada status pengiriman ke grup lain.
 
 Rekap berisi hasil menang/kalah/seri (destruction jadi tiebreak jika bintang
 sama), total bintang dan attack klan, serta maksimal tiga pemain per kategori:
@@ -53,38 +53,81 @@ dikirim.
 | File | Tanggung jawab |
 | --- | --- |
 | `monitor.py` | Entry point bersama: argumen CLI, log, dan jadwal polling Classic War dan CWL. |
-| `cwl/config.py` | Baca `.env` dan konfigurasi polling. |
-| `cwl/cycle.py` | Pilih round aktif, simpan data war, dan tentukan kapan notifikasi dipicu. |
+| `app_config.py`, `cwl/config.py` | Baca `.env`, validasi konfigurasi per klan, dan pilih mode JSON atau legacy. |
+| `reminders.py` | Tentukan jendela waktu tiap pengingat. |
+| `cwl/cycle.py` | Proses ronde CWL per klan, simpan hasil, dan antrekan notifikasi. |
 | `cwl/war.py` | Baca payload war, pilih sisi klan, dan konversi waktu ke WIB. |
 | `cwl/messages.py` | Format teks WhatsApp. Ubah file ini untuk menyesuaikan isi pesan. |
-| `cwl/notifications.py` | Kirim notifikasi CWL, tambahkan catatan keterlambatan, dan catat pengiriman. |
+| `cwl/notifications.py` | Terapkan rute dan riwayat lama CWL saat memasukkan pesan ke antrean. |
+| `deliveries.py`, `deliveries.sql` | Antrean Postgres, riwayat per tujuan, dan retry WhatsApp. |
 | `cwl/season_stats.py` | Ekstraksi statistik roster final dan agregasi per pemain. |
 | `cwl/season_summary.py` | Simpan snapshot, lengkapi data ronde lama, dan proses rekap akhir musim. |
 | `coc.py`, `db.py`, `notify.py` | Integrasi dengan API CoC, Postgres, dan Evolution API. |
-| `schema.sql` | Tabel data CWL, snapshot statistik per ronde, dan riwayat pengiriman. |
+| `schema.sql` | Tabel CWL, snapshot statistik, dan migrasi dari v1. |
 | `tests/` | Tes regresi lokal tanpa koneksi ke layanan. |
 
 ## Konfigurasi
 
-`.env.example` mendokumentasikan variabel yang tersedia. Untuk instalasi baru,
-isi `.env` dengan konfigurasi environment tersebut. Di Linux, gunakan izin
-`chmod 600 .env`. Variabel yang sudah ada di environment didahulukan.
+### Multi-clan (`clans.json`)
 
-- `CLAN_TAG`: tag klan yang dipantau.
-- `POLL_SECONDS`: interval Classic War dan CWL aktif, default `600` detik.
-- `CWL_IDLE_POLL_SECONDS`: interval cek CWL saat tidak aktif, default `21600`
-  detik (6 jam). Interval efektif tidak boleh lebih pendek dari `POLL_SECONDS`.
-- `REMINDER_HOURS_BEFORE_END`: jarak waktu pengingat dari akhir war, default `2` jam.
-- `GROUP_TARGET`: tujuan utama; jika kosong, pengiriman memakai `WA_TARGET`.
-- `CWL_SUMMARY_ENABLED`: default mati. Tambahkan `CWL_SUMMARY_ENABLED=1` di `.env`
-  atau environment service untuk mulai menyimpan statistik pemain dan mengirim
-  rekap. Disarankan aktif sebelum ronde pertama agar tidak bergantung pada backfill.
-  Mengubah nilai ini memerlukan restart service.
+Salin `clans.example.json` menjadi `clans.json` di sebelah `monitor.py`. Jika
+file disimpan di tempat lain, set `CLANS_CONFIG` ke path absolutnya. File JSON
+menentukan rute dan jadwal; API key, token, dan database tetap di `.env` atau
+environment service. `clans.json` diabaikan Git. Contoh satu entri di `clans`:
+
+```json
+{
+  "tag": "#TAGKLAN1",
+  "classic_war": true,
+  "cwl": true,
+  "whatsapp_groups": ["120000000000000001@g.us", "120000000000000002@g.us"],
+  "classic_reminder_hours": [6, 3, 0.5],
+  "cwl_reminder_hours": [8, 4, 2, 1, 0.5],
+  "cwl_summary_enabled": false
+}
+```
+
+- `classic_war` dan `cwl` menentukan jenis war yang dipantau untuk klan itu.
+  Grup yang sama boleh dipakai beberapa klan. `whatsapp_groups: []` berarti
+  monitor dan arsip saja, **tanpa** fallback ke tujuan lama.
+- Angka pengingat adalah **jam sebelum war berakhir**, bukan interval sejak
+  pesan terakhir. Contoh CWL di atas mengirim maksimal lima pengingat, di
+  H-8, H-4, H-2, H-1, dan H-30 menit, selama battle masih berjalan. Gunakan
+  titik desimal di JSON: `0.5` = 30 menit. `[]` menonaktifkan pengingat saja;
+  pesan fase lain tetap aktif. Bila dihilangkan, Classic War memakai H-3 dan
+  CWL memakai `REMINDER_HOURS_BEFORE_END` (default H-2).
+- Bot mengecek pada polling pertama di tiap jendela. Jika beberapa waktu
+  terlewat, hanya jendela terbaru yang berlaku; pengingat lama tidak dirapel.
+  Offset sebelum battle dimulai diabaikan. Gunakan `POLL_SECONDS` lebih pendek
+  daripada jarak antar-pengingat dan daripada offset terakhir agar setiap
+  jendela sempat terpantau. Default `POLL_SECONDS=600` (10 menit).
+- `cwl_summary_enabled` default `false`, diatur per klan. Aktifkan sebelum
+  ronde pertama jika tidak ingin bergantung pada backfill statistik.
+- `CWL_IDLE_POLL_SECONDS` default `21600` (6 jam) dan tidak boleh efektif lebih
+  pendek dari interval aktif. Di mode JSON, `WA_TARGET` dipakai hanya untuk
+  peringatan token ke operator jika berisi tujuan pribadi. `GROUP_TARGET`
+  tidak dipakai di mode ini.
+
+Jalankan `monitor.py --check-config` sebelum restart. Perubahan konfigurasi
+baru dibaca saat restart service. Jadwal yang sudah diantrekan tetap mengikuti
+masa berlaku aslinya.
+
+### Kompatibilitas `.env` v1
+
+Jika `clans.json` tidak ada dan `CLANS_CONFIG` tidak disetel, service memakai
+`CLAN_TAG` untuk CWL, `CLASSIC_CLAN_TAGS` (atau `CLAN_TAG`) untuk Classic War,
+dan `GROUP_TARGET` → `WA_TARGET` untuk keduanya. Jadwal tetap H-3 untuk
+Classic War dan satu offset `REMINDER_HOURS_BEFORE_END` untuk CWL. Opsi rekap
+lama `CWL_SUMMARY_ENABLED=1` tetap berlaku. Lihat `.env.example` untuk semua
+aturan koneksi. Di Linux, lindungi `.env` dengan `chmod 600 .env`.
 
 ## Pengujian lokal tanpa menyentuh production
 
-Tes memakai mock untuk database, API CoC, dan pengiriman WhatsApp. Tidak perlu
-`.env`. Di Windows, pasang `tzdata` agar `zoneinfo` dapat membaca `Asia/Jakarta`.
+Tes tidak perlu `.env` atau koneksi production. API CoC dan WhatsApp dimock.
+Tes integrasi SQL opsional memakai PGlite lokal: set `CLASSIC_WAR_TEST_PGLITE`
+ke path absolut `@electric-sql/pglite/dist/index.js` dengan Node tersedia untuk
+menguji migrasi CWL, arsip Classic War, dan antrean WhatsApp. Di Windows,
+pasang `tzdata` agar `zoneinfo` dapat membaca `Asia/Jakarta`.
 
 ```powershell
 python -m venv venv
@@ -101,66 +144,78 @@ venv/bin/python -m unittest discover -s tests -v
 ## Menjalankan di Linux
 
 ```bash
-# satu cycle untuk Classic War dan CWL, tanpa kirim notifikasi war
+# validasi klan, tujuan, dan jadwal tanpa menghubungi layanan apa pun
+venv/bin/python monitor.py --check-config
+
+# baca API CoC dan preview pesan, tanpa Postgres atau WhatsApp
 venv/bin/python monitor.py --once --dry-run
 
-# kirim satu pesan tes sungguhan ke tujuan WhatsApp yang dikonfigurasi
-venv/bin/python monitor.py --test-notify
+# kirim satu pesan tes sungguhan ke grup yang terdaftar (ganti dengan JID asli)
+venv/bin/python monitor.py --test-notify --target 120000000000000001@g.us
 
 # jalan terus (foreground)
 /root/muse/coc-bot/venv/bin/python /root/muse/coc-bot/monitor.py
 ```
 
-`--dry-run` bukan simulasi offline: kedua monitor tetap membaca API. CWL
-menginisialisasi skema dan menyimpan status ke Postgres; Classic War tidak
-mengakses Postgres. Opsi ini menahan notifikasi war, bukan peringatan token
-CWL maupun perintah `--test-notify`. Jika rekap aktif dan memenuhi syarat,
-`--dry-run` mencetak rekap tanpa mengirim atau menandainya sebagai terkirim.
-Untuk validasi tanpa efek samping, gunakan tes di `tests/`.
+`--dry-run` tetap membaca API CoC, tetapi tidak menyentuh Postgres dan tidak
+mengirim WA, termasuk peringatan token. Preview CWL menampilkan ronde terbaru
+yang dapat dipratinjau, tanpa klasemen dan transfer dari arsip atau rekap
+musim. Di mode legacy, `--test-notify` tanpa `--target` masih memakai tujuan
+lama. Padukan dengan `--dry-run` untuk memeriksa tujuan tanpa mengirim.
 
-## Deploy ke service yang sudah berjalan (systemd)
+## Upgrade dari v1 di systemd
 
-Untuk update di server yang sama, pertahankan `monitor.py`, `.env`, `venv/`,
-unit systemd, dan database yang sudah ada. Startup menerapkan `schema.sql`
-dan `classic_war/schema.sql` secara idempoten. Tidak perlu menjalankan SQL
-manual jika user Postgres yang dipakai service memiliki izin membuat tabel
-di skema aktif. Jika tidak, minta admin database menerapkan kedua skema dan
-memberi akses baca/tulis ke tabel baru sebelum restart.
+Tidak perlu membuat database baru, mengubah `ExecStart`, atau memindahkan
+kredensial. Untuk upgrade pertama, **jangan buat `clans.json` dulu**. Pertahankan
+`.env` lama (termasuk offset CWL untuk mencegah replay atas pengingat v1).
 
-Jika sebelumnya ada unit Classic War terpisah, hentikan dan nonaktifkan unit
-itu sebelum restart `coc-bot` agar kedua proses tidak mengirim pesan yang sama.
-Tidak perlu mengubah `ExecStart` selama unit `coc-bot` menjalankan `monitor.py`.
+1. Catat commit v1 (`git rev-parse HEAD`). Siapkan kode v2 dan jalankan tes
+   sebelum jadwal cutover. Jangan jalankan entry point v2 normal pada database
+   production selagi service v1 aktif.
+2. Hentikan `coc-bot` (`systemctl stop coc-bot`) dan unit Classic War terpisah
+   jika ada. Ambil dan verifikasi backup PostgreSQL lengkap (mis. dump format
+   custom dari `pg_dump -Fc` pada database `cocbot`). Simpan juga `.env` dan
+   unit service lama secara terpisah.
+3. Dari direktori service, gunakan kredensial dan environment yang sama dengan
+   service. Jalankan `venv/bin/python monitor.py --check-config`, lalu
+   `venv/bin/python monitor.py --migrate-only`. Perintah kedua hanya menjalankan
+   skema, tanpa polling atau pengiriman. Role yang dipakai harus bisa mengubah
+   tabel CWL lama dan membuat objek baru; minta admin menerapkannya dengan role
+   pemilik yang sesuai jika perlu. Jangan start sampai migrasi berhasil.
+4. Jalankan `systemctl start coc-bot`, lalu periksa `systemctl status coc-bot`
+   dan `journalctl -u coc-bot -n 50 --no-pager`. Pastikan klan dan tujuan lama
+   sesuai. Mulai mode JSON dengan klan dan grup yang sama, validasi dengan
+   `--check-config`, lalu restart. Tambahkan klan, grup, atau jadwal lain
+   setelah rute pertama terverifikasi.
 
-Deploy pertama kali dengan `CWL_SUMMARY_ENABLED` kosong atau `0` agar tidak ada
-pengiriman rekap baru. Dari checkout server, catat commit aktif untuk rollback,
-lalu tarik perubahan dan jalankan tes lokal sebelum restart:
+Migrasi CWL berjalan dalam satu transaksi dan bisa diulang. ID ronde, roster,
+snapshot pemain, dan riwayat notifikasi lama dipertahankan. Riwayat v1 tetap
+mencegah kirim ulang event yang sudah tercatat. Jika kepemilikan historis CWL
+tidak bisa disimpulkan dari ronde lama, data tersebut tetap disimpan, tetapi
+tidak ikut klasemen klan mana pun. Mode JSON juga tidak mengirim hasil ronde
+CWL yang sudah berakhir sebelum klan baru terdeteksi pada musim itu.
 
-```bash
-git rev-parse HEAD
-git pull --ff-only && venv/bin/python -m unittest discover -s tests -v && systemctl restart coc-bot
-systemctl status coc-bot
-journalctl -u coc-bot -n 50 --no-pager
-```
-
-Jika pull atau tes gagal, jangan restart sampai masalahnya selesai. Jika
-startup gagal karena izin skema, periksa `journalctl` dan izin user Postgres.
-Setelah service stabil, aktifkan `CWL_SUMMARY_ENABLED=1` dan restart jika
-rekap sudah diinginkan. Untuk menghentikan fitur rekap, set `0` dan restart;
-tidak perlu menghapus tabel baru. Jangan jalankan instance CWL kedua dengan DB
-dan target WA production sementara service CWL aktif.
+**Rollback:** bila yang bermasalah hanya konfigurasi baru, kembali ke mode
+legacy di v2 (singkirkan `clans.json` dan hapus `CLANS_CONFIG`), lalu restart.
+Setelah migrasi database berhasil, jangan hanya checkout kode v1: skemanya
+sudah berubah. Jika benar-benar perlu kembali ke v1, hentikan v2, pulihkan
+backup pra-upgrade, dan kembalikan kode serta konfigurasi v1. Perubahan dan
+status kirim setelah backup tidak ikut terpulihkan; rekonsiliasi sebelum
+menyalakan kembali pengiriman.
 
 ## Jika pindah ke server Linux baru
 
 1. Clone repo dan buat virtualenv baru dengan Python 3.9+:
    `python3 -m venv venv`, lalu `venv/bin/python -m pip install requests psycopg2-binary`.
    Pastikan data zona waktu sistem untuk `Asia/Jakarta` tersedia.
-2. Salin `.env` dan unit service lama secara terpisah dari Git. Atur izin
-   `.env` ke `600`, sesuaikan path Python dan `monitor.py` di `ExecStart`,
+2. Salin `.env`, `clans.json` jika dipakai, dan unit service secara terpisah
+   dari Git. Atur izin `.env` ke `600`, sesuaikan path Python dan `monitor.py` di `ExecStart`,
    serta periksa konfigurasi Postgres dan Evolution API di server tujuan.
 3. Jalankan tes lokal terlebih dahulu. Jika database juga dipindahkan, hentikan
    service lama sebelum dump final, lalu restore database `cocbot` secara utuh
-   di server tujuan. Pertahankan `notifications`, `season_summary_notifications`,
-   dan `round_player_stats` agar riwayat pengiriman dan statistik tidak hilang.
+   di server tujuan. Sertakan tabel `notification_events` dan
+   `notification_deliveries`, serta tabel arsip dan riwayat v1, agar pengiriman
+   yang sukses tidak diulang dan pesan yang masih tertunda bisa dilanjutkan.
    Jika tetap memakai database lama, cukup arahkan konfigurasi ke database
    tersebut; tidak perlu dump/restore.
 4. Pastikan service lama sudah berhenti sebelum menyalakan service baru,
@@ -169,13 +224,18 @@ dan target WA production sementara service CWL aktif.
 
 ## Catatan operasional
 
-- Notifikasi yang sukses dicatat di tabel `notifications` (`UNIQUE` pada pasangan
-  round dan jenis), supaya tidak dikirim ulang setelah restart biasa.
-- Pesan yang diproses lebih dari 15 menit setelah waktu pemicunya diberi catatan
-  keterlambatan. Jika war sudah selesai, bot hanya memproses hasil, bukan
-  mengirim ulang pesan mulai atau pengingat yang terlewat.
-- Klasemen dihitung dari `war_results`: total bintang, dengan rata-rata
-  destruction sebagai tiebreak.
+- Keberhasilan kirim dicatat per event dan per tujuan. Hanya tujuan yang
+  gagal yang dicoba lagi. Jika proses berhenti setelah Evolution menerima
+  pesan tetapi sebelum Postgres mencatat sukses, pesan masih bisa terkirim
+  ulang. Jalankan hanya satu instance monitor untuk rute yang sama.
+- Tujuan ditetapkan saat event masuk antrean. Grup baru tidak menerima arsip
+  lama. Grup yang dihapus tidak dikirimi retry selama tidak ada di rute aktif.
+- Pesan yang diantrekan lebih dari 15 menit setelah pemicunya diberi catatan
+  keterlambatan. Pengingat kedaluwarsa saat jendela berikutnya dimulai atau war
+  berakhir. Hasil yang sudah diantrekan bisa diulang walau API CoC tak lagi
+  menampilkan war tersebut.
+- Klasemen dihitung dari `war_results` dalam cakupan klan yang dipantau:
+  total bintang, dengan rata-rata destruction sebagai tiebreak.
 - Postgres production berjalan di Docker (`evolution_postgres`, Postgres 15).
   Jika `PG_HOST` kosong, `db.py` mencari IP container lewat `docker inspect`.
 - Monitor menulis `monitor.log` (rotasi 1 MB, 3 cadangan). Jika token CoC
@@ -191,7 +251,7 @@ league group CWL. Notifikasi WhatsApp dikirim berdasarkan fase war saat polling:
 | --- | --- |
 | Persiapan dimulai | Level, win streak, serta rekor menang/seri/kalah kedua klan sejauh tersedia di API, plus jadwal battle dalam WIB. |
 | Battle dimulai | Jadwal battle dalam WIB dan jatah attack per pemain. |
-| H-3 jam | Skor sementara, estimasi peluang menang, batas waktu dalam WIB, dan sisa jatah attack tiap peserta. |
+| Pengingat (default H-3) | Skor sementara, estimasi peluang menang, batas waktu dalam WIB, dan sisa jatah attack tiap peserta. |
 | War selesai | Skor final dan hasil menang/kalah/seri. Destruction menjadi penentu jika bintang sama. Sorotan tim: Sipaling Gosonk (B0–B1), Sipaling Gercep (durasi attack terpendek), Sipaling Pikun (sisa jatah), dan Teguh (base diserang minimal dua kali, tetapi tidak rata). |
 
 Peluang menang adalah **estimasi**, bukan angka resmi CoC. Simulasi memakai
@@ -199,27 +259,15 @@ hasil attack yang sudah masuk, mencoba serangan pada base yang belum rata, dan
 mengasumsikan kedua klan memakai seluruh sisa jatah. Estimasi tidak ditampilkan
 jika data serangan tidak cukup atau tidak cocok dengan skor resmi di API.
 
-Pemicu H-3 dikirim pada polling pertama dalam tiga jam terakhir, bukan selalu
-tepat pada menitnya. Bot tidak mengirim fase lama yang terlewat: jika pertama
-kali melihat battle pada jendela H-3, bot hanya mengirim pengingat; jika API
-sudah menandai war selesai, bot hanya mengirim hasil. Hasil hanya bisa dikirim
-selama masih tersedia di endpoint `currentwar`.
+Bot hanya memilih fase atau jendela pengingat yang sedang berlaku. Jika
+pertama kali melihat battle pada jendela pengingat, bot tidak mengirim pesan
+battle dimulai. Hasil hanya bisa dimasukkan ke antrean selama masih tersedia
+di endpoint `currentwar`.
 
 ### Konfigurasi dan cara menjalankan
 
-Classic War menggunakan `.env` yang sama untuk CoC API, Postgres, dan Evolution
-API. Pastikan war log setiap klan disetel publik. Atur `CLASSIC_CLAN_TAGS` untuk
-memantau satu atau beberapa klan, dipisahkan dengan koma. Jika tidak diisi,
-Classic War memakai `CLAN_TAG`. Dalam service gabungan, jika keduanya tidak
-diisi, Classic War mengikuti klan default CWL. Tag berikut hanya ilustrasi:
-
-```dotenv
-CLASSIC_CLAN_TAGS="#TAGKLAN1,#TAGKLAN2"
-POLL_SECONDS=600
-```
-
-Notifikasi rutin Classic War dikirim ke `GROUP_TARGET` atau, jika kosong, ke
-`WA_TARGET`. Pengingatnya selalu H-3; `REMINDER_HOURS_BEFORE_END` hanya untuk CWL.
+Pastikan war log setiap klan disetel publik. Mode standalone membaca rute dan
+pengingat Classic War dari konfigurasi yang sama dengan service gabungan.
 Dari root repo di Linux:
 
 ```bash
@@ -248,11 +296,11 @@ riwayat kirim. Untuk pemakaian rutin, jalankan `monitor.py` lewat unit
 | --- | --- |
 | `classic_war/__main__.py` | Entry point, argumen CLI, dan loop per klan. |
 | `classic_war/config.py` | Daftar tag klan dan interval polling. |
-| `classic_war/cycle.py` | Pemicu notifikasi, pengiriman, dan mode preview. |
+| `classic_war/cycle.py` | Pemicu notifikasi, antrean, dan mode preview. |
 | `classic_war/war.py` | Membaca payload Classic War dan menentukan identitas war. |
 | `classic_war/messages.py` | Edit file ini untuk menyesuaikan teks empat notifikasi. |
 | `classic_war/forecast.py`, `classic_war/recap.py` | Simulasi peluang menang dan hitungan sorotan pemain. |
-| `classic_war/storage.py`, `classic_war/schema.sql` | Arsip war dan riwayat pengiriman Classic War, terpisah dari CWL. |
+| `classic_war/storage.py`, `classic_war/schema.sql` | Arsip war dan riwayat Classic War v1. |
 | `classic_war/demo.py` | Empat contoh pesan dari data simulasi. |
 
 ### Arsip dan analisis Classic War
@@ -291,8 +339,5 @@ ORDER BY bintang DESC, player_tag;
 Startup normal menerapkan `classic_war/schema.sql` secara otomatis. User
 Postgres service harus bisa membuat objek dan memiliki view tersebut agar
 bisa menerapkan skema saat restart; jika tidak, mintalah admin menerapkan
-skema dengan role service. Saat migrasi database, sertakan tabel arsip dan
-`classic_war_notifications`. Tabel notifikasi mencegah kirim ulang saat
-polling atau restart biasa. Jangan jalankan dua instance Classic War untuk
-klan dan database yang sama. Jika proses berhenti setelah Evolution menerima
-pesan tetapi sebelum riwayat tersimpan, pesan bisa dikirim ulang.
+skema dengan role service. Saat migrasi database, sertakan tabel arsip,
+`classic_war_notifications` untuk riwayat v1, serta antrean bersama v2.

@@ -29,10 +29,12 @@ def valid_war_tags(tags):
     return [tag for tag in tags if tag and tag != "#0"]
 
 
-def find_clan_war(client, tags, clan_tag):
+def find_clan_war(get_war, tags, clan_tag, *, known_tag=None):
     """Kembalikan (tag yang dipakai untuk fetch, payload) atau (None, None)."""
+    if known_tag in tags:
+        tags = (known_tag, *(tag for tag in tags if tag != known_tag))
     for tag in tags:
-        war = client.get_war(tag)
+        war = get_war(tag)
         if not war:
             continue
         tags_here = {war.get("clan", {}).get("tag"),

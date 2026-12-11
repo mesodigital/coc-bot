@@ -1,57 +1,48 @@
-"""Pengiriman notifikasi CWL dan pencatatan round+kind."""
-import logging
-from datetime import datetime, timedelta
+"""Route CWL events to the durable outbox while respecting v1 history."""
+from datetime import timedelta
 
 import db
+import deliveries
 import notify
 
-from .war import WIB
 
-log = logging.getLogger("coc-bot")
-
-
-def send_notification(kind, round_id, text, trigger_time, dry_run=False):
-    """Kirim sekali per round+kind dan tandai hanya jika pengiriman sukses."""
-    if db.is_notified(round_id, kind):
-        log.info("Notifikasi %s round_id=%s sudah terkirim, skip.",
-                 kind, round_id)
-        return False
-    if (trigger_time is not None
-            and datetime.now(WIB) > trigger_time + timedelta(minutes=15)):
-        text += ("\n\nℹ️ Notifikasi ini terlambat "
-                 "(A5 sempat mati/restart).")
-    if dry_run:
-        print(f"----- DRY RUN [{kind}] -----")
-        print(text)
-        print("------------------------")
-        return True
+def targets_for(settings):
+    if settings.targets is not None:
+        return settings.targets
     target = notify.default_target()
-    try:
-        resp = notify.send_whatsapp(text, number=target)
-    except Exception as exc:  # noqa: BLE001 - retry di cycle berikut
-        log.error("Gagal kirim notifikasi %s: %s", kind, exc)
-        return False
-    log.info("Notifikasi %s terkirim: %s", kind, resp)
-    db.mark_notified(round_id, kind, target, text)
-    return True
+    return (target,) if target else ()
 
 
-def send_season_summary(season, clan_tag, text, *, dry_run=False) -> bool:
-    if dry_run:
-        print("----- DRY RUN [season summary] -----")
-        print(text)
-        print("------------------------------------")
-        return False
+def round_published(settings, round_id, war_tag, kind):
+    return (db.is_notified(round_id, kind) or
+            deliveries.is_published('cwl', settings.clan_tag, (war_tag,), kind))
 
-    target = notify.default_target()
-    try:
-        resp = notify.send_whatsapp(text, number=target)
-    except Exception as exc:  # noqa: BLE001 - retry di cycle berikut
-        log.error("Gagal kirim rekap CWL %s: %s", season, exc)
-        return False
-    if isinstance(resp, dict) and resp.get("status") == "ERROR":
-        log.error("Evolution API melaporkan ERROR untuk rekap CWL %s.", season)
-        return False
-    db.mark_season_summary_notified(season, clan_tag, target, text)
-    log.info("Rekap CWL %s tercatat terkirim untuk %s.", season, clan_tag)
-    return True
+
+def publish_round(settings, round_id, war_tag, kind, build_body, *, now, trigger_at,
+                  expires_at=None, dry_run=False, suppress=False):
+    legacy_kind = kind
+    if kind.startswith('reminder:'):
+        legacy_kind = ('reminder' if any(kind == f'reminder:{seconds}'
+                                        for seconds in settings.legacy_reminder_seconds) else None)
+    if not dry_run and legacy_kind is not None and db.is_notified(round_id, legacy_kind):
+        return
+
+    def render():
+        body = build_body()
+        if trigger_at is not None and now > trigger_at + timedelta(minutes=15):
+            body += '\n\nℹ️ Notifikasi ini terlambat.'
+        return body
+
+    deliveries.publish('cwl', settings.clan_tag, (war_tag,), kind,
+                       () if suppress else targets_for(settings), render,
+                       dry_run=dry_run, expires_at=expires_at)
+
+
+def summary_published(season, clan_tag):
+    return (db.is_season_summary_notified(season, clan_tag) or
+            deliveries.is_published('cwl', clan_tag, (season,), 'season summary'))
+
+
+def publish_summary(season, settings, text, *, dry_run=False):
+    deliveries.publish('cwl', settings.clan_tag, (season,), 'season summary',
+                       targets_for(settings), lambda: text, dry_run=dry_run)

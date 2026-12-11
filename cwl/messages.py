@@ -69,16 +69,19 @@ def build_start_message(league_name, label, round_no, total_rounds, war,
 
 
 def build_reminder_message(round_no, total_rounds, war, missing, end_time,
-                           *, clan_tag):
+                           *, clan_tag, now=None):
     ours, opp = sides(war, clan_tag)
-    now = datetime.now(WIB)
-    mins = max(0, int((end_time - now).total_seconds() // 60))
+    now = now if now is not None else datetime.now(WIB)
+    seconds = max(0, int((end_time - now).total_seconds()))
+    mins = seconds // 60
     if mins >= 60:
         when = f"{mins // 60} jam"
-        if mins % 60 >= 15:
+        if mins % 60:
             when += f" {mins % 60} menit"
-    else:
+    elif mins:
         when = f"{mins} menit"
+    else:
+        when = f"{seconds} detik"
     lines = [
         f"⏰ CWL Round {round_no}/{total_rounds} — {when} lagi berakhir!",
         f"{ours['name']} vs {opp['name']}",
@@ -147,7 +150,7 @@ def _summary_top(lines, title, players, key, render):
         lines.append(f"{rank}. {player.name} — {render(player)}")
 
 
-def build_season_summary_message(league_name, label, rounds, players):
+def build_season_summary_message(league_name, label, rounds, players, *, clan_name=None):
     wins = losses = draws = 0
     for row in rounds:
         ours = (row["our_stars"], row["our_destruction"])
@@ -166,6 +169,8 @@ def build_season_summary_message(league_name, label, rounds, players):
         f"Hasil: {wins} menang • {losses} kalah • {draws} seri",
         f"Total klan: {stars}⭐ • {attacks} attack",
     ]
+    if clan_name:
+        lines.insert(1, f"🛡️ {clan_name}")
     attacked = [p for p in players if p.attacks]
     _summary_top(lines, "⭐ Kontribusi bintang terbanyak", attacked,
                  lambda p: (-p.stars, -p.destruction_total),

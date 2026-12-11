@@ -6,6 +6,7 @@ from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import Mock, call, patch
 
+import deliveries
 import notify
 from cwl import cycle, notifications, season_summary
 from cwl.config import Settings
@@ -111,17 +112,29 @@ class SeasonSummaryCycleTests(unittest.TestCase):
         self.client.get_clan.return_value = {"warLeague": {"name": "Master"}}
         self.client.get_war.side_effect = self.wars.get
         self.db = Mock()
-        self.db.get_round.side_effect = lambda season, number: self.rows.get(number)
+        self.db.get_round.side_effect = lambda season, clan_tag, number: self.rows.get(number)
+        self.db.upsert_season.return_value = None
+        self.db.has_war_results.return_value = True
         self.db.get_round_player_stats.side_effect = lambda id_: self.snapshots.get(id_, [])
         self.db.save_round_player_stats.side_effect = self.snapshots.__setitem__
         self.db.is_notified.return_value = True
-        self.sent = set()
-        self.db.is_season_summary_notified.side_effect = lambda *key: key in self.sent
-        self.db.mark_season_summary_notified.side_effect = (
-            lambda season, clan, *_: self.sent.add((season, clan)))
-        self.send = self.start_patch(patch.object(notify, "send_whatsapp", return_value={
-            "status": "PENDING",
-        }))
+        self.db.is_season_summary_notified.return_value = False
+        self.events = {}
+        self.send = self.start_patch(patch.object(notify, "send_whatsapp"))
+        self.start_patch(patch.object(deliveries, "is_published",
+                                      side_effect=lambda *key: key in self.events))
+        real_publish = deliveries.publish
+
+        def publish(mode, clan, identity, kind, targets, build_body, **kwargs):
+            if kwargs.get("dry_run"):
+                return real_publish(mode, clan, identity, kind, targets, build_body, **kwargs)
+            key = (mode, clan, identity, kind)
+            if key in self.events:
+                return False
+            self.events[key] = (targets, build_body())
+            return True
+
+        self.publish = self.start_patch(patch.object(deliveries, "publish", side_effect=publish))
         self.start_patch(patch.dict(os.environ, GROUP_TARGET="group", WA_TARGET="dm"))
         for module in (cycle, season_summary, notifications):
             self.start_patch(patch.object(module, "db", self.db))
@@ -132,6 +145,9 @@ class SeasonSummaryCycleTests(unittest.TestCase):
 
     def poll(self, **kwargs):
         return cycle.run_cycle(self.client, self.settings, **kwargs)
+
+    def event(self, identity, kind):
+        return self.events["cwl", CLAN, (identity,), kind]
 
     def test_flag_off_and_group_not_ended_do_not_prepare_summary(self):
         self.assertFalse(cycle.run_cycle(self.client, replace(self.settings, summary_enabled=False)))
@@ -147,75 +163,69 @@ class SeasonSummaryCycleTests(unittest.TestCase):
         self.db.is_season_summary_notified.assert_not_called()
         self.send.assert_not_called()
 
-    def test_backfill_only_missing_snapshot_and_send_once(self):
+    def test_backfill_only_missing_snapshot_and_queue_once(self):
         self.snapshots[11] = collect_round_player_stats(self.wars["#WAR1"], CLAN)
         self.assertFalse(self.poll())
         self.assertFalse(self.poll())
         self.client.get_war.assert_called_once_with("#WAR2")
         self.assertIn(12, self.snapshots)
-        self.send.assert_called_once()
-        text = self.send.call_args.args[0]
+        self.publish.assert_called_once()
+        targets, text = self.event(SEASON, "season summary")
+        self.assertEqual(targets, ("group",))
         self.assertIn("Rekap Musim CWL", text)
-        self.db.mark_season_summary_notified.assert_called_once_with(SEASON, CLAN, "group", text)
+        self.assertIn(CLAN, text)
+        self.send.assert_not_called()
 
     def test_unavailable_war_delays_summary_and_backfills_other_rounds(self):
         first = self.wars.pop("#WAR1")
         with self.assertLogs("coc-bot", level="WARNING") as logs:
             self.poll()
         self.assertIn("round 1", logs.output[0])
-        self.send.assert_not_called()
-        self.db.mark_season_summary_notified.assert_not_called()
+        self.publish.assert_not_called()
         self.assertIn(12, self.snapshots)
         self.wars["#WAR1"] = first
         self.poll()
-        self.send.assert_called_once()
+        self.publish.assert_called_once()
         self.assertEqual(self.client.get_war.call_args_list,
                          [call("#WAR1"), call("#WAR2"), call("#WAR1")])
 
-    def test_dry_run_prints_summary_without_sending_or_marking(self):
+    def test_dry_run_previews_latest_result_without_database_or_sending(self):
         with redirect_stdout(io.StringIO()) as output:
             self.poll(dry_run=True)
-        self.assertIn("DRY RUN [season summary]", output.getvalue())
-        self.assertIn("Kontribusi bintang terbanyak", output.getvalue())
+        self.assertIn("DRY RUN [result]", output.getvalue())
+        self.assertIn("Round 2/2", output.getvalue())
+        self.assertEqual(self.db.mock_calls, [])
         self.send.assert_not_called()
-        self.db.mark_season_summary_notified.assert_not_called()
 
-    def test_failed_summary_is_not_marked_and_retries(self):
-        self.send.side_effect = [RuntimeError("offline"), {"status": "ERROR"}, {"status": "PENDING"}]
-        with self.assertLogs("coc-bot", level="ERROR"):
-            self.assertTrue(self.poll())
-            self.assertTrue(self.poll())
-        self.db.mark_season_summary_notified.assert_not_called()
-        self.assertFalse(self.poll())
-        self.db.mark_season_summary_notified.assert_called_once()
+    def test_legacy_summary_history_prevents_replay_to_new_targets(self):
+        self.db.is_season_summary_notified.return_value = True
+        self.assertFalse(cycle.run_cycle(self.client, replace(self.settings, targets=("new",))))
+        self.publish.assert_not_called()
+        self.client.get_war.assert_not_called()
 
-    def test_last_round_result_is_sent_before_season_summary(self):
-        round_results = {(11, "result")}
-        self.db.is_notified.side_effect = lambda *key: key in round_results
-        self.db.mark_notified.side_effect = lambda id_, kind, *_: round_results.add((id_, kind))
+    def test_last_round_result_is_queued_before_season_summary(self):
+        self.db.is_notified.side_effect = lambda *key: key == (11, "result")
         self.db.upsert_round.return_value = 12
         self.db.has_war_results.return_value = True
 
         self.assertTrue(self.poll())
-        self.send.assert_called_once()
-        self.assertIn("CWL Selesai", self.send.call_args.args[0])
-        self.db.mark_season_summary_notified.assert_not_called()
+        self.assertIn("CWL Selesai", self.event("#WAR2", "result")[1])
+        self.assertEqual(len(self.events), 1)
         self.assertIn(12, self.snapshots)
 
         self.assertFalse(self.poll())
-        self.assertEqual(self.send.call_count, 2)
-        self.assertIn("Rekap Musim CWL", self.send.call_args.args[0])
-        self.db.mark_season_summary_notified.assert_called_once()
+        self.assertEqual(len(self.events), 2)
+        self.assertIn("Rekap Musim CWL", self.event(SEASON, "season summary")[1])
+        self.send.assert_not_called()
 
     def test_snapshot_failure_does_not_prevent_normal_round_notification(self):
         self.client.get_leaguegroup.return_value["state"] = "inWar"
-        self.db.upsert_round.return_value = 11
-        self.db.is_notified.return_value = False
+        self.db.upsert_round.side_effect = (11, 12)
+        self.db.is_notified.side_effect = lambda *key: key == (12, "result")
         self.db.save_round_player_stats.side_effect = RuntimeError("offline")
         with self.assertLogs("coc-bot", level="ERROR"):
             self.poll()
-        self.send.assert_called_once()
-        self.assertIn("CWL Selesai", self.send.call_args.args[0])
-        self.db.mark_notified.assert_called_once()
+        self.assertIn("CWL Selesai", self.event("#WAR1", "result")[1])
+        self.send.assert_not_called()
         self.db.save_round_player_stats.assert_called_once()
         self.db.is_season_summary_notified.assert_not_called()

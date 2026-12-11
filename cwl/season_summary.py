@@ -4,7 +4,7 @@ import logging
 import db
 
 from .messages import build_season_summary_message, season_label
-from .notifications import send_season_summary
+from .notifications import publish_summary, summary_published
 from .season_stats import collect_round_player_stats, summarize_players
 
 log = logging.getLogger("coc-bot")
@@ -28,9 +28,10 @@ def _complete_snapshot(round_row, players):
             and sum(p["attacks"] for p in players) == round_row["our_attacks"])
 
 
-def process_finished_season(client, season, clan_tag, league_name, rounds, *, dry_run=False) -> bool:
-    """Lengkapi snapshot dan laporkan apakah rekap sudah tercatat terkirim."""
-    if db.is_season_summary_notified(season, clan_tag):
+def process_finished_season(client, season, settings, league_name, rounds, *, clan_name):
+    """Lengkapi snapshot dan laporkan apakah rekap sudah diantrekan."""
+    clan_tag = settings.clan_tag
+    if summary_published(season, clan_tag):
         return True
     all_players = []
     missing = []
@@ -55,5 +56,7 @@ def process_finished_season(client, season, clan_tag, league_name, rounds, *, dr
         return False
 
     text = build_season_summary_message(
-        league_name, season_label(season), rounds, summarize_players(all_players))
-    return send_season_summary(season, clan_tag, text, dry_run=dry_run)
+        league_name, season_label(season), rounds, summarize_players(all_players),
+        clan_name=clan_name)
+    publish_summary(season, settings, text)
+    return True

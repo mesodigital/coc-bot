@@ -1,0 +1,20 @@
+{
+  "clans": [
+    {
+      "tag": "#TAGKLAN1",
+      "classic_war": true,
+      "cwl": true,
+      "whatsapp_groups": ["120000000000000001@g.us", "120000000000000002@g.us"],
+      "classic_reminder_hours": [6, 3, 0.5],
+      "cwl_reminder_hours": [6, 2, 0.5],
+      "cwl_summary_enabled": true
+    },
+    {
+      "tag": "#TAGKLAN2",
+      "classic_war": true,
+      "cwl": false,
+      "whatsapp_groups": [],
+      "classic_reminder_hours": []
+    }
+  ]
+}
