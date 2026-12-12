@@ -4,7 +4,7 @@ import os
 import subprocess
 import unittest
 from contextlib import ExitStack, redirect_stdout
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from queue import Empty, Queue
 from threading import Thread
 from unittest.mock import MagicMock, Mock, call, patch
@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, Mock, call, patch
 from psycopg2.extensions import adapt
 
 import deliveries
+from app_config import RaidClan
+from raid_weekend import cycle as raid_cycle, storage as raid_storage
 
 
 CLAN = "#PYY"
@@ -86,7 +88,10 @@ class PGliteSession:
 
     def query(self, sql, params=None):
         if params is not None:
-            sql %= tuple(adapt(value).getquoted().decode("ascii") for value in params)
+            # PGlite uses standard-conforming strings. Unbound psycopg2 adapters
+            # default to legacy backslash escaping and do not know the UTF-8 encoding.
+            sql %= tuple("'" + value.replace("'", "''") + "'" if isinstance(value, str)
+                         else adapt(value).getquoted().decode("ascii") for value in params)
         self.proc.stdin.write(json.dumps(sql) + "\n")
         self.proc.stdin.flush()
         try:
@@ -147,6 +152,43 @@ class OutboxTests(unittest.TestCase):
                                                         return_value={"status": "PENDING"}))
         deliveries.init_schema()
         self.pg.query("TRUNCATE notification_events RESTART IDENTITY CASCADE")
+
+    def test_raid_restart_preserves_roster_and_does_not_repeat_delivery(self):
+        raid_storage.init_schema()
+        raid_storage.init_schema()  # migration is safe to rerun
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        end = now + timedelta(minutes=30)
+        start = end - timedelta(days=3)
+        roster = {'#PLAYER': 'Archer', '#MISSING': 'Wizard 🪄'}
+        snapshot = {'#PLAYER': 'Archer'}
+        raid_storage.save_roster(CLAN, start, now - timedelta(minutes=2), snapshot)
+        raid_storage.save_roster(CLAN, start, now - timedelta(minutes=1), roster)
+        raid_storage.save_roster(CLAN, start, now - timedelta(minutes=2), snapshot)
+        self.assertEqual(raid_storage.load_roster(CLAN, start), roster)
+
+        target = '120000000000000001@g.us'
+        routes = {('raid', CLAN): (target,)}
+        settings = RaidClan(CLAN, (target,), (64800, 3600), 600)
+        client = Mock()
+        api_time = '%Y%m%dT%H%M%SZ'
+        raid = {'state': 'ended', 'startTime': start.strftime(api_time),
+                'endTime': end.strftime(api_time), 'totalAttacks': 4,
+                'members': [{'tag': '#PLAYER', 'name': 'Archer', 'attacks': 4,
+                             'attackLimit': 5, 'capitalResourcesLooted': 14000}]}
+        client.get_raid_seasons.return_value = {'items': [raid]}
+
+        raid_cycle.run_cycle(client, settings, now=end)
+        self.assertFalse(deliveries.flush({CWL: (target,)}))
+        self.send.assert_not_called()
+        self.assertFalse(deliveries.flush(routes))
+        raid_cycle.run_cycle(client, settings, now=end + timedelta(minutes=10))
+        self.assertFalse(deliveries.flush(routes))
+        self.send.assert_called_once()
+        body, = self.send.call_args.args
+        self.assertEqual(self.send.call_args.kwargs, {'number': target})
+        self.assertIn('• Wizard 🪄', body)
+        self.assertIn('🥇 1. Archer', body)
+        client.get_clan.assert_not_called()
 
     def test_flush_retries_only_failed_targets_and_keeps_deferred_work_pending(self):
         targets = ("a-evolution-error", "b-success", "c-exception")

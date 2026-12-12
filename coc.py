@@ -78,5 +78,8 @@ class CocClient:
     def get_war(self, war_tag):
         return self._get(f"/clanwarleagues/wars/{_enc(war_tag)}")
 
+    def get_raid_seasons(self, clan_tag):
+        return self._get(f"/clans/{_enc(clan_tag)}/capitalraidseasons?limit=1")
+
     def get_clan(self, clan_tag):
         return self._get(f"/clans/{_enc(clan_tag)}")

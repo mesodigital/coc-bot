@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point monitor Classic War dan CWL, langsung atau via systemd."""
+"""Entry point monitor Classic War, CWL, dan Raid Weekend."""
 import argparse
 import logging
 import time
@@ -14,6 +14,8 @@ from classic_war import storage as classic_storage
 from classic_war.cycle import run_cycle as run_classic_cycle
 from cwl.config import ROOT
 from cwl.cycle import run_cycle
+from raid_weekend import demo as raid_demo, storage as raid_storage
+from raid_weekend.cycle import run_cycle as run_raid_cycle
 from reminders import reminder_label
 
 log = logging.getLogger("coc-bot")
@@ -24,6 +26,8 @@ def _init_schema(config):
     db.init_schema()
     if config.classic:
         classic_storage.init_schema()
+    if config.raid:
+        raid_storage.init_schema()
     deliveries.init_schema()
 
 
@@ -43,6 +47,10 @@ def _print_config(config):
         print(f"CWL {settings.clan_tag}: target={targets}; poll={settings.poll_seconds}s; "
               f"idle={settings.idle_poll_seconds}s; pengingat={reminders}; "
               f"rekap={'aktif' if settings.summary_enabled else 'nonaktif'}")
+    for settings in config.raid:
+        targets = ", ".join(settings.targets) or "(tidak ada)"
+        print(f"Raid Weekend {settings.clan_tag}: target={targets}; "
+              f"poll={settings.poll_seconds}s; pengingat={_format_reminders(settings.reminder_seconds)}")
     if not config.routes:
         print("Tidak ada monitor aktif.")
     print(f"Target peringatan token: {config.auth_target or '(tidak ada)'}")
@@ -122,6 +130,15 @@ def _run_monitor(client, config, *, once, dry_run):
             except Exception:  # noqa: BLE001 - coba lagi dengan interval normal
                 log.exception("Cycle CWL gagal untuk %s.", settings.clan_tag)
             deadlines[key] = time.monotonic() + interval
+        for settings in config.raid:
+            key = ("raid", settings.clan_tag)
+            if time.monotonic() < deadlines[key]:
+                continue
+            try:
+                run_raid_cycle(client, settings, dry_run=dry_run)
+            except Exception:  # noqa: BLE001 - lanjut ke klan berikutnya
+                log.exception("Cycle Raid Weekend gagal untuk %s.", settings.clan_tag)
+            deadlines[key] = time.monotonic() + settings.poll_seconds
         retry = False
         if not dry_run:
             try:
@@ -136,7 +153,7 @@ def _run_monitor(client, config, *, once, dry_run):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Monitor Classic War dan CWL Clash of Clans")
+    ap = argparse.ArgumentParser(description="Monitor Classic War, CWL, dan Raid Weekend Clash of Clans")
     ap.add_argument("--once", action="store_true",
                     help="satu cycle untuk setiap monitor aktif lalu keluar")
     ap.add_argument("--dry-run", action="store_true",
@@ -146,6 +163,8 @@ def main():
                           help="validasi dan cetak konfigurasi tanpa akses layanan")
     commands.add_argument("--test-notify", action="store_true",
                           help="kirim satu pesan tes ke WA lalu keluar")
+    commands.add_argument("--test-raid-notify", action="store_true",
+                          help="uji empat pesan Raid Weekend simulasi hanya ke WA_TARGET pribadi")
     commands.add_argument("--migrate-only", action="store_true",
                           help="inisialisasi skema database lalu keluar tanpa polling")
     ap.add_argument("--target", help="tujuan WA untuk --test-notify (wajib dalam mode JSON)")
@@ -156,6 +175,9 @@ def main():
         ap.error("--migrate-only tidak dapat digunakan dengan --dry-run.")
 
     try:
+        if args.test_raid_notify:
+            raid_demo.run(dry_run=args.dry_run)
+            return
         config = load_config()
         if args.check_config:
             _print_config(config)
@@ -178,9 +200,10 @@ def main():
                                       maxBytes=1024 * 1024, backupCount=3)])
     if not args.dry_run:
         _init_schema(config)
-    log.info("COC-BOT mulai: Classic War (%s); CWL (%s).",
+    log.info("COC-BOT mulai: Classic War (%s); CWL (%s); Raid Weekend (%s).",
              ", ".join(settings.clan_tag for settings in config.classic) or "nonaktif",
-             ", ".join(settings.clan_tag for settings in config.cwl) or "nonaktif")
+             ", ".join(settings.clan_tag for settings in config.cwl) or "nonaktif",
+             ", ".join(settings.clan_tag for settings in config.raid) or "nonaktif")
     _run_monitor(client, config, once=args.once, dry_run=args.dry_run)
 
 

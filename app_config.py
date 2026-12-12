@@ -16,12 +16,20 @@ TAG_PATTERN = re.compile(r"#[A-Za-z0-9]+")
 GROUP_PATTERN = re.compile(r"[0-9]+(?:-[0-9]+)?@g\.us")
 CLAN_KEYS = {
     "tag", "classic_war", "cwl", "whatsapp_groups", "classic_reminder_hours",
-    "cwl_reminder_hours", "cwl_summary_enabled",
+    "cwl_reminder_hours", "cwl_summary_enabled", "raid_weekend", "raid_reminder_hours",
 }
 
 
 @dataclass(frozen=True)
 class ClassicClan:
+    clan_tag: str
+    targets: tuple[str, ...]
+    reminder_seconds: tuple[int, ...]
+    poll_seconds: int
+
+
+@dataclass(frozen=True)
+class RaidClan:
     clan_tag: str
     targets: tuple[str, ...]
     reminder_seconds: tuple[int, ...]
@@ -35,6 +43,7 @@ class AppConfig:
     legacy: bool
     routes: Mapping[tuple[str, str], tuple[str, ...]]
     auth_target: str
+    raid: tuple[RaidClan, ...] = ()
 
 
 def _unique_keys(pairs):
@@ -80,6 +89,7 @@ def _file_config(data):
     defaults = Settings.from_env()
     classic = []
     cwl = []
+    raid = []
     routes = {}
     seen_tags = set()
     for i, entry in enumerate(data["clans"]):
@@ -99,6 +109,7 @@ def _file_config(data):
         classic_enabled = _boolean(entry, "classic_war", where)
         cwl_enabled = _boolean(entry, "cwl", where)
         summary_enabled = _boolean(entry, "cwl_summary_enabled", where, default=False)
+        raid_enabled = _boolean(entry, "raid_weekend", where, default=False)
         targets = _targets(entry, where)
         classic_seconds = _reminders(entry, "classic_reminder_hours", where, [3])
         cwl_seconds = _reminders(entry, "cwl_reminder_hours", where,
@@ -111,11 +122,15 @@ def _file_config(data):
                                targets=targets, reminder_seconds=cwl_seconds,
                                skip_historical_results=True))
             routes["cwl", tag] = targets
+        raid_seconds = _reminders(entry, "raid_reminder_hours", where, [18, 1])
+        if raid_enabled:
+            raid.append(RaidClan(tag, targets, raid_seconds, defaults.poll_seconds))
+            routes["raid", tag] = targets
 
     auth_target = os.environ.get("WA_TARGET", "").strip()
     if auth_target.lower().endswith("@g.us"):
         auth_target = ""
-    return AppConfig(tuple(classic), tuple(cwl), False, routes, auth_target)
+    return AppConfig(tuple(classic), tuple(cwl), False, routes, auth_target, tuple(raid))
 
 
 def _legacy_config():

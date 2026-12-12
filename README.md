@@ -1,7 +1,7 @@
-# COC-BOT 2.0 — Monitor CWL dan Classic War
+# COC-BOT 3.0 — Monitor CWL, Classic War, dan Raid Weekend
 
-Satu service `coc-bot` bisa memantau beberapa klan. Pilih Classic War dan/atau
-CWL per klan, tentukan grup WhatsApp yang menerima pesan, dan atur jadwal
+Satu service `coc-bot` bisa memantau beberapa klan. Pilih Classic War, CWL,
+dan/atau Raid Weekend per klan, tentukan grup WhatsApp penerima, dan atur jadwal
 pengingat masing-masing. Instalasi v1 bisa upgrade dengan `.env` dan unit
 systemd yang sama; lihat [langkah migrasi](#upgrade-dari-v1-di-systemd).
 
@@ -10,8 +10,35 @@ sendiri: saat tidak aktif, bot hanya mengecek liga tiap 6 jam. Satu klan idle
 tidak mengubah jadwal klan lain. Liga baru bisa terdeteksi hingga satu
 interval idle setelah tersedia di API.
 
-Kedua monitor menyimpan status di Postgres (`cocbot`) dan mengirim notifikasi
+Ketiga monitor menyimpan status di Postgres (`cocbot`) dan mengirim notifikasi
 WhatsApp via Evolution API di server A5, tanpa lewat server Muse.
+
+## Raid Weekend
+
+Uji empat pesan (mulai, H-18 jam, H-1 jam, selesai) dengan data simulasi:
+
+```bash
+python monitor.py --test-raid-notify --dry-run  # lihat pratinjau
+python monitor.py --test-raid-notify           # kirim 4 pesan ke DM
+```
+
+Tes hanya memakai `WA_TARGET` pribadi dan konfigurasi Evolution dari `.env`
+atau environment. Tidak memakai `GROUP_TARGET`, `whatsapp_groups`, API CoC,
+atau database. Semua pesan tes ditandai **DATA SIMULASI**.
+
+Setelah tes, aktifkan per klan di `clans.json` dengan `"raid_weekend": true`.
+Atur `"raid_reminder_hours": [18, 1]` (default); `[]` hanya menonaktifkan
+pengingat. Raid nonaktif jika `raid_weekend` tidak dicantumkan. Saat aktif,
+notifikasi produksi menuju `whatsapp_groups` klan. Monitor otomatis membuat
+skema roster pada startup atau dengan `--migrate-only`.
+
+Bot memakai status serta waktu dari API CoC (ditampilkan dalam WIB), bukan
+jadwal hardcoded. Pengingat membedakan anggota yang belum menyerang dari
+peserta yang masih punya jatah serangan. Rekap memakai roster terakhir yang
+berhasil diambil saat raid aktif, dan top 5 berdasarkan total Capital Gold.
+Jika roster tidak tersedia, bot tidak menebak siapa yang absen. Rekap hanya
+dijadwalkan dalam 48 jam setelah raid berakhir, setelah API memberi status
+akhir; pengingat yang sudah lewat tidak ditumpuk.
 
 ## Notifikasi per round
 
@@ -52,7 +79,7 @@ dikirim.
 
 | File | Tanggung jawab |
 | --- | --- |
-| `monitor.py` | Entry point bersama: argumen CLI, log, dan jadwal polling Classic War dan CWL. |
+| `monitor.py` | Entry point bersama: argumen CLI, log, dan jadwal polling Classic War, CWL, dan Raid Weekend. |
 | `app_config.py`, `cwl/config.py` | Baca `.env`, validasi konfigurasi per klan, dan pilih mode JSON atau legacy. |
 | `reminders.py` | Tentukan jendela waktu tiap pengingat. |
 | `cwl/cycle.py` | Proses ronde CWL per klan, simpan hasil, dan antrekan notifikasi. |
@@ -60,6 +87,7 @@ dikirim.
 | `cwl/messages.py` | Format teks WhatsApp. Ubah file ini untuk menyesuaikan isi pesan. |
 | `cwl/notifications.py` | Terapkan rute dan riwayat lama CWL saat memasukkan pesan ke antrean. |
 | `deliveries.py`, `deliveries.sql` | Antrean Postgres, riwayat per tujuan, dan retry WhatsApp. |
+| `raid_weekend/` | Siklus Raid Weekend, format pesan, simulasi DM, dan penyimpanan roster. |
 | `cwl/season_stats.py` | Ekstraksi statistik roster final dan agregasi per pemain. |
 | `cwl/season_summary.py` | Simpan snapshot, lengkapi data ronde lama, dan proses rekap akhir musim. |
 | `coc.py`, `db.py`, `notify.py` | Integrasi dengan API CoC, Postgres, dan Evolution API. |
@@ -83,7 +111,9 @@ environment service. `clans.json` diabaikan Git. Contoh satu entri di `clans`:
   "whatsapp_groups": ["120000000000000001@g.us", "120000000000000002@g.us"],
   "classic_reminder_hours": [6, 3, 0.5],
   "cwl_reminder_hours": [8, 4, 2, 1, 0.5],
-  "cwl_summary_enabled": false
+  "cwl_summary_enabled": false,
+  "raid_weekend": false,
+  "raid_reminder_hours": [18, 1]
 }
 ```
 
@@ -104,9 +134,9 @@ environment service. `clans.json` diabaikan Git. Contoh satu entri di `clans`:
 - `cwl_summary_enabled` default `false`, diatur per klan. Aktifkan sebelum
   ronde pertama jika tidak ingin bergantung pada backfill statistik.
 - `CWL_IDLE_POLL_SECONDS` default `21600` (6 jam) dan tidak boleh efektif lebih
-  pendek dari interval aktif. Di mode JSON, `WA_TARGET` dipakai hanya untuk
-  peringatan token ke operator jika berisi tujuan pribadi. `GROUP_TARGET`
-  tidak dipakai di mode ini.
+  pendek dari interval aktif. Di mode JSON, `WA_TARGET` pribadi dipakai untuk
+  peringatan token dan simulasi `--test-raid-notify`, bukan pesan raid produksi.
+  `GROUP_TARGET` tidak dipakai di mode ini.
 
 Jalankan `monitor.py --check-config` sebelum restart. Perubahan konfigurasi
 baru dibaca saat restart service. Jadwal yang sudah diantrekan tetap mengikuti
@@ -126,7 +156,8 @@ aturan koneksi. Di Linux, lindungi `.env` dengan `chmod 600 .env`.
 Tes tidak perlu `.env` atau koneksi production. API CoC dan WhatsApp dimock.
 Tes integrasi SQL opsional memakai PGlite lokal: set `CLASSIC_WAR_TEST_PGLITE`
 ke path absolut `@electric-sql/pglite/dist/index.js` dengan Node tersedia untuk
-menguji migrasi CWL, arsip Classic War, dan antrean WhatsApp. Di Windows,
+menguji migrasi CWL, arsip Classic War, roster Raid Weekend, dan antrean
+WhatsApp. Di Windows,
 pasang `tzdata` agar `zoneinfo` dapat membaca `Asia/Jakarta`.
 
 ```powershell
@@ -162,6 +193,44 @@ mengirim WA, termasuk peringatan token. Preview CWL menampilkan ronde terbaru
 yang dapat dipratinjau, tanpa klasemen dan transfer dari arsip atau rekap
 musim. Di mode legacy, `--test-notify` tanpa `--target` masih memakai tujuan
 lama. Padukan dengan `--dry-run` untuk memeriksa tujuan tanpa mengirim.
+
+## Deploy v3.0 dari v2 di systemd
+
+Tidak perlu mengubah `ExecStart`, membuat database baru, atau mengganti token.
+Jika masih di v1, ikuti [langkah migrasi v1](#upgrade-dari-v1-di-systemd) dulu.
+
+1. Catat revisi v2 dan backup `clans.json` serta PostgreSQL. Siapkan kode v3.0
+   beserta folder `raid_weekend/`; jangan timpa `.env` atau `clans.json` produksi
+   dengan file contoh. Jalankan tes sebelum cutover.
+2. Untuk rollout bertahap, edit **entri klan yang sudah ada** di `clans.json`
+   produksi: tambahkan `"raid_weekend": true` dan `"raid_reminder_hours": [18, 1]`
+   pada satu klan dulu. Verifikasi `whatsapp_groups` klan tersebut; daftar itu
+   juga dipakai Classic War dan CWL. Jangan menggantinya dengan `WA_TARGET`.
+   Idealnya aktifkan sebelum raid berikutnya dimulai, di luar jendela rekap
+   raid sebelumnya (48 jam setelah selesai), agar pesan pertama bukan rekap
+   weekend lama tanpa roster tersimpan.
+3. Dari direktori service, gunakan interpreter, user, dan environment yang sama
+   dengan unit systemd. Jalankan `venv/bin/python monitor.py --check-config` dan
+   pastikan hanya klan yang dipilih menampilkan baris `Raid Weekend`. Cek
+   target grup dan pengingat H-18/H-1. Jika perlu, jalankan
+   `venv/bin/python monitor.py --once --dry-run` untuk melihat data CoC tanpa
+   mengirim pesan atau membuka Postgres. Preview raid muncul hanya jika ada
+   pesan yang berlaku saat itu.
+4. Hentikan service dengan `systemctl stop coc-bot`, lalu jalankan
+   `venv/bin/python monitor.py --migrate-only`. Migrasi raid menambah tabel
+   `raid_rosters` dan aman dijalankan ulang. Jangan start sampai perintah ini
+   berhasil. Setelah itu jalankan `systemctl start coc-bot`; cek
+   `systemctl status coc-bot` dan `journalctl -u coc-bot -n 50 --no-pager`.
+5. Pantau pesan raid pertama di grup yang dipilih dan cek error polling atau
+   pengiriman di log. Setelah rute itu terverifikasi, baru aktifkan klan lain.
+   Jangan jalankan dua instance dengan rute yang sama.
+
+**Rollback cepat:** ubah `raid_weekend` menjadi `false` pada klan yang terdampak,
+validasi konfigurasi, lalu restart. Classic War dan CWL tetap aktif sesuai
+konfigurasi. Jika harus kembali ke kode v2, hentikan v3, pulihkan kode dan
+`clans.json` pra-v3 (v2 tidak mengenali key raid), lalu start v2. Tidak perlu
+menghapus tabel tambahan. Retry raid tertahan selama fitur nonaktif; saat
+diaktifkan kembali, pesan yang masih belum kedaluwarsa bisa dilanjutkan.
 
 ## Upgrade dari v1 di systemd
 
