@@ -2,7 +2,7 @@
 from cwl.messages import fmt_time
 from reminders import reminder_label
 
-from .forecast import estimate_win_percent
+from .forecast import forecast_outcome
 from .recap import fastest_hits, low_star_hits, resilient_defenses, unused_attacks
 
 
@@ -62,11 +62,23 @@ def build_reminder_message(war, *, reminder_seconds=10800):
         _score_line(war.opponent, max_attacks),
         "",
     ]
-    chance = estimate_win_percent(war)
-    if chance is None:
+    forecast = forecast_outcome(war)
+    clan_name = war.clan['name']
+    if forecast is None:
         lines.append("🔮 Peluang menang belum bisa dihitung dari data serangan yang tersedia.")
+    elif forecast.guarantee == "win":
+        lines += [f"✅ Peluang menang {clan_name}: 100%",
+                  "Lawan tidak bisa menyamai skor kita meski memakai semua sisa jatah."]
+    elif forecast.guarantee == "draw":
+        lines.append("🤝 Hasil terkunci: seri. Kedua klan tidak bisa menambah skor.")
+    elif forecast.guarantee == "win_or_draw":
+        lines += [f"🛡️ Peluang tidak kalah {clan_name}: 100%",
+                  "Lawan paling jauh bisa menyamai skor kita dan memaksa seri."]
+    elif forecast.guarantee == "no_win":
+        lines += [f"🔮 Peluang menang {clan_name}: 0%",
+                  "Kita tidak bisa melewati skor lawan meski memakai semua sisa jatah."]
     else:
-        lines += [f"🔮 Perkiraan peluang menang {war.clan['name']}: {chance}%",
+        lines += [f"🔮 Perkiraan peluang menang {clan_name}: {forecast.win_percent}%",
                   "Simulasi dari serangan sejauh ini, kalau kedua klan memakai semua sisa jatah."]
     lines += ["", f"🕐 War berakhir: {fmt_time(war.ends_at)}"]
     remaining = _unused_lines(war)

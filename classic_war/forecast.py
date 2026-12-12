@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from math import isclose
 from random import Random
-from typing import Optional
+from typing import Literal, Optional
 
 from classic_war.war import War
 
@@ -11,6 +11,12 @@ _EMPTY = (0, 0)
 _TRIPLE = (3, 100)
 _PRIOR = ((0, 25), (1, 50), (2, 75), _TRIPLE)
 _TRIALS = 2000
+
+
+@dataclass(frozen=True)
+class WinForecast:
+    win_percent: Optional[int]
+    guarantee: Optional[Literal["win", "draw", "no_win", "win_or_draw"]] = None
 
 
 @dataclass(frozen=True)
@@ -117,8 +123,8 @@ def _play_out(side: _Side, outcomes: tuple[_Score, ...], rng: Random) -> _Score:
     return stars, damage
 
 
-def estimate_win_percent(war: War) -> Optional[int]:
-    """Return the clan's outright win chance, rounded to a whole percent.
+def forecast_outcome(war: War) -> Optional[WinForecast]:
+    """Report mathematical guarantees separately from the outright win chance.
 
     Require two full, disjoint tagged rosters and raw attacks that match both
     official attack counts and reconstructed scores. An absent player attack
@@ -134,8 +140,7 @@ def estimate_win_percent(war: War) -> Optional[int]:
 
     Compare summed best-per-base stars, then summed best-per-base destruction
     (equivalent to the average for equal roster sizes). Draws are not wins.
-    Finished or mathematically locked results are exact; otherwise use 2,000
-    trials with a fixed local seed. The caller decides when to use the forecast.
+    Use 2,000 trials with a fixed local seed when the win chance isn't exact.
     """
     size, quota = war.team_size, war.attacks_per_member
     if type(size) is not int or size < 1 or type(quota) is not int or quota < 1:
@@ -149,18 +154,28 @@ def estimate_win_percent(war: War) -> Optional[int]:
     if ours is None or theirs is None:
         return None
 
-    if war.state == "warEnded":
-        return 100 if ours.score > theirs.score else 0
-    if ours.score > theirs.ceiling():
-        return 100
-    if ours.ceiling() <= theirs.score:
-        return 0
+    our_best, their_best = (ours.score, theirs.score) if war.state == "warEnded" else (
+        ours.ceiling(), theirs.ceiling())
+    if ours.score > their_best:
+        return WinForecast(100, "win")
+    if ours.score == our_best == theirs.score == their_best:
+        return WinForecast(0, "draw")
+    if our_best <= theirs.score:
+        return WinForecast(0, "no_win")
+
+    guarantee = "win_or_draw" if ours.score == their_best else None
     if any(side.remaining and side.open_bases and not side.observed for side in (ours, theirs)):
-        return None
+        return WinForecast(None, guarantee) if guarantee else None
 
     our_outcomes = ours.observed + _PRIOR
     their_outcomes = theirs.observed + _PRIOR
     rng = Random(0)
     wins = sum(_play_out(ours, our_outcomes, rng) > _play_out(theirs, their_outcomes, rng)
                for _ in range(_TRIALS))
-    return round(100 * wins / _TRIALS)
+    return WinForecast(round(100 * wins / _TRIALS), guarantee)
+
+
+def estimate_win_percent(war: War) -> Optional[int]:
+    """Return the clan's outright win chance, rounded to a whole percent."""
+    forecast = forecast_outcome(war)
+    return forecast.win_percent if forecast is not None else None

@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from classic_war.forecast import estimate_win_percent
+from classic_war.messages import build_reminder_message
 from classic_war.war import War
 
 
@@ -12,7 +13,7 @@ def _war(ours, theirs, our_score, their_score, *, quota=2, state="inWar"):
     def side(prefix, enemy, logs, official_score):
         members = []
         for i, log in enumerate(logs):
-            member = {"tag": f"#{prefix}{i}"}
+            member = {"tag": f"#{prefix}{i}", "name": f"{prefix}{i}"}
             if log:
                 member["attacks"] = [
                     {"defenderTag": f"#{enemy}{base}", "stars": stars,
@@ -20,7 +21,7 @@ def _war(ours, theirs, our_score, their_score, *, quota=2, state="inWar"):
                     for base, stars, damage in log
                 ]
             members.append(member)
-        return {"members": members, "attacks": sum(map(len, logs)),
+        return {"name": prefix, "members": members, "attacks": sum(map(len, logs)),
                 "stars": official_score[0], "destructionPercentage": official_score[1]}
 
     start = datetime(2026, 12, 3, tzinfo=timezone.utc)
@@ -104,6 +105,34 @@ class ClassicWarForecastTests(unittest.TestCase):
         self.assertEqual(estimate_win_percent(win), 100)
         self.assertEqual(estimate_win_percent(replace(win, clan=win.opponent, opponent=win.clan)), 0)
         self.assertEqual(estimate_win_percent(_war(perfect, perfect, (6, 100), (6, 100))), 0)
+
+    def test_reminder_shows_100_percent_no_loss_for_perfect_lead(self):
+        ours = [[(i, 3, 100)] for i in range(35)]
+        for i in range(7):
+            ours[i].append((i, 3, 100))
+        theirs = [[(i, 3, 100)] for i in range(18)] + [[(18, 2, 86)]] + [[] for _ in range(16)]
+        for i in range(5):
+            theirs[i].append((i, 3, 100))
+        war = _war(ours, theirs, (105, 100), (56, 53.89))
+        war.clan["name"] = "CP Clan"
+        war.opponent["name"] = "LEGION.ID"
+
+        message = build_reminder_message(war)
+        self.assertIn("CP Clan: 105⭐ (100,00%) • 42/70 attack", message)
+        self.assertIn("LEGION.ID: 56⭐ (53,89%) • 24/70 attack", message)
+        self.assertIn("Peluang tidak kalah CP Clan: 100%", message)
+        self.assertIn("memaksa seri", message)
+        self.assertNotIn("Perkiraan peluang menang", message)
+
+    def test_reminder_distinguishes_locked_win_from_locked_draw(self):
+        perfect = [[(0, 3, 100)], [(1, 3, 100)]]
+        behind = [[(0, 2, 95), (1, 2, 70)], [(0, 1, 98)]]
+        win = build_reminder_message(_war(perfect, behind, (6, 100), (4, 82.5)))
+        draw = build_reminder_message(_war(perfect, perfect, (6, 100), (6, 100)))
+        self.assertIn("Peluang menang A: 100%", win)
+        self.assertIn("Hasil terkunci: seri", draw)
+        for message in (win, draw):
+            self.assertNotIn("Simulasi dari serangan", message)
 
     def test_uses_one_best_attack_per_base_and_checks_optional_summary(self):
         war = _war([[(0, 1, 99), (1, 2, 65)], [(0, 2, 70), (1, 2, 59)]],

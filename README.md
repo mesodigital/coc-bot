@@ -256,8 +256,11 @@ league group CWL. Notifikasi WhatsApp dikirim berdasarkan fase war saat polling:
 
 Peluang menang adalah **estimasi**, bukan angka resmi CoC. Simulasi memakai
 hasil attack yang sudah masuk, mencoba serangan pada base yang belum rata, dan
-mengasumsikan kedua klan memakai seluruh sisa jatah. Estimasi tidak ditampilkan
-jika data serangan tidak cukup atau tidak cocok dengan skor resmi di API.
+mengasumsikan kedua klan memakai seluruh sisa jatah. Jika lawan tak bisa
+menyamai skor kita, peluang menang adalah 100%. Jika lawan masih bisa menyamai
+skor tetapi tidak bisa melewatinya, pengingat menampilkan 100% tidak kalah
+(menang atau seri). Estimasi tidak ditampilkan jika data serangan tidak cukup
+atau tidak cocok dengan skor resmi di API.
 
 Bot hanya memilih fase atau jendela pengingat yang sedang berlaku. Jika
 pertama kali melihat battle pada jendela pengingat, bot tidak mengirim pesan

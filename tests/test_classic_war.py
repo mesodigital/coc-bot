@@ -11,6 +11,7 @@ import coc
 from classic_war import __main__ as monitor
 from classic_war import cycle, demo, messages, recap
 from classic_war.config import Settings
+from classic_war.forecast import WinForecast
 from cwl.war import WIB
 from reminders import reminder_label
 
@@ -160,7 +161,7 @@ class CycleTests(unittest.TestCase):
 
     def test_only_current_reminder_queues_with_fractional_label_and_its_own_expiry(self):
         options = {"reminder_seconds": (10800, 5400, 1800), "targets": ("first", "second")}
-        with patch.object(messages, "estimate_win_percent", return_value=65) as forecast:
+        with patch.object(messages, "forecast_outcome", return_value=WinForecast(65)) as forecast:
             self.run_at("inWar", 4, 16, 46, **options)
             self.publish.assert_called_once()
             self.assert_last_event("reminder:5400", wib(4, 17, 30), targets=options["targets"])
